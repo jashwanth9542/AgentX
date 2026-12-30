@@ -93,6 +93,8 @@ const KNOWN_SITES: Record<string, { displayName: string; url: string }> = {
   linkedin: { displayName: 'LinkedIn', url: 'https://www.linkedin.com/' },
   notion: { displayName: 'Notion', url: 'https://www.notion.so/' },
   chatgpt: { displayName: 'ChatGPT', url: 'https://chatgpt.com/' },
+  whatsapp: { displayName: 'WhatsApp', url: 'https://web.whatsapp.com/' },
+  'whatsapp web': { displayName: 'WhatsApp', url: 'https://web.whatsapp.com/' },
   'vs code': { displayName: 'VS Code', url: 'https://code.visualstudio.com/' },
   vscode: { displayName: 'VS Code', url: 'https://code.visualstudio.com/' },
 };
@@ -104,6 +106,7 @@ const STT_CORRECTIONS: ReadonlyArray<[RegExp, string]> = [
   [/\bdriv\b|\bgdrive\b/gi, 'drive'],
   [/\bgithb\b|\bgit\s*hub\b/gi, 'github'],
   [/\bvs\s*cod\b/gi, 'vs code'],
+  [/\bwatsapp\b|\bwhatsap\b|\bwhats\s*app\b/gi, 'whatsapp'],
   [/\bpythn\b|\bpithon\b/gi, 'python'],
   [/\btutrials?\b|\btutorals?\b/gi, 'tutorials'],
   [/\bsummaris\b|\bsumerize\b/gi, 'summarize'],
@@ -271,13 +274,17 @@ export function understandIntent(
     });
   }
 
-  // 2. Multi-step: "Open YouTube and play/search the first <query> video/tutorial"
+  // 2. Multi-step: "Open YouTube and play/search the first <query> [video/tutorial]"
+  // Preserves meaningful terms such as "tutorial", "course", "lecture", "song".
   const ytPlayFirst = normalized.match(
-    /^(?:open\s+youtube[, ]+(?:and\s+)?)?(?:search\s+(?:for\s+)?(.+?)(?:\s+on\s+youtube)?\s+and\s+(?:play|open)\s+(?:the\s+)?first(?:\s+(?:video|result|tutorial))?|play\s+(?:the\s+)?first\s+(.+?)\s+(?:video|tutorial)(?:\s+on\s+youtube)?)$/i,
+    /^(?:open\s+youtube[, ]+(?:and\s+)?)?(?:search\s+(?:for\s+)?(.+?)(?:\s+on\s+youtube)?\s+and\s+(?:play|open)\s+(?:the\s+)?first(?:\s+(?:video|result|tutorial))?|play\s+(?:the\s+)?first\s+(.+?)(?:\s+(?:video|result))?(?:\s+on\s+youtube)?)$/i,
   );
   if (ytPlayFirst) {
-    const query = (ytPlayFirst[1] ?? ytPlayFirst[2] ?? '').trim().replace(/\s+on\s+youtube$/i, '');
-    if (query) {
+    const query = (ytPlayFirst[1] ?? ytPlayFirst[2] ?? '')
+      .trim()
+      .replace(/\s+on\s+youtube$/i, '')
+      .trim();
+    if (query && !/^(?:video|result|one|it)$/i.test(query)) {
       return buildResult(original, normalized, correlationId, {
         intent: 'multi_step',
         target: 'YouTube',
@@ -357,11 +364,18 @@ export function understandIntent(
     const rawTarget = openMatch[1].trim().replace(/\s+website$/i, '').replace(/\s+app$/i, '');
     const key = rawTarget.toLowerCase();
 
-    if (/^vs\s*code$|^notepad$|^calculator$|^chrome$|^spotify$|^terminal$|^explorer$/i.test(rawTarget)) {
+    // Preserve explicit native desktop app intent (e.g., "Open WhatsApp desktop app")
+    const wantsDesktopApp = /\s+desktop$/i.test(key);
+    const desktopBaseKey = key.replace(/\s+desktop$/i, '').trim();
+    if (
+      /^vs\s*code$|^notepad$|^calculator$|^chrome$|^spotify$|^terminal$|^explorer$/i.test(rawTarget) ||
+      (wantsDesktopApp && desktopBaseKey === 'whatsapp')
+    ) {
+      const appTarget = wantsDesktopApp && desktopBaseKey === 'whatsapp' ? 'whatsapp' : rawTarget;
       return buildResult(original, normalized, correlationId, {
         intent: 'open_application',
-        target: rawTarget,
-        parameters: { application: rawTarget, searchQuery: null },
+        target: appTarget,
+        parameters: { application: appTarget, searchQuery: null },
         confidence: 0.93,
         requiresClarification: false,
         clarificationQuestion: null,
@@ -371,9 +385,9 @@ export function understandIntent(
           {
             id: 1,
             action: 'open_application',
-            description: `Request device companion to open ${rawTarget}`,
+            description: `Request device companion to open ${appTarget}`,
             handler: 'device',
-            parameters: { application: rawTarget },
+            parameters: { application: appTarget },
             afterSuccessOf: null,
             requiresApproval: false,
           },

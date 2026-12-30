@@ -153,6 +153,7 @@ Requires `consent: true` (`403 PERMISSION_DENIED` otherwise). Treats selected te
 ### `op: "plan_*"` — Durable Multi-Step Plans (Phase 5)
 - **Create:** `{ "op": "plan_create", "command": "Open YouTube and search Python tutorials and play the first video", "taskId": "optional-uuid" }`
 - **Get:** `{ "op": "plan_get", "planId": "uuid" }`
+- **Resume:** `{ "op": "plan_resume", "planId": "uuid", "revision": 1 }` (optimistic revision lock; returns `409 REVISION_CONFLICT` on stale revision or `409 TASK_CANCELLED` if cancelled)
 - **Cancel:** `{ "op": "plan_cancel", "planId": "uuid" }`
 
 ## Required Environment Variable Names (No Values)

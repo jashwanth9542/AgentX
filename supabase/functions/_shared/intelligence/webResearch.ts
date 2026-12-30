@@ -75,6 +75,14 @@ const TRUSTED_DIRECTORY: DirectoryEntry[] = [
     confidence: 1.0,
   },
   {
+    aliases: ['whatsapp', 'whatsapp web', 'wa'],
+    title: 'WhatsApp Web',
+    url: 'https://web.whatsapp.com/',
+    description: 'Official WhatsApp Web messaging application.',
+    verificationStatus: 'verified_official_website',
+    confidence: 1.0,
+  },
+  {
     aliases: ['google drive', 'drive'],
     title: 'Google Drive',
     url: 'https://drive.google.com/',

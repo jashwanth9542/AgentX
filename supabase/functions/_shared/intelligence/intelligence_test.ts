@@ -90,6 +90,48 @@ Deno.test('Intent 4: Open YouTube and play the first Python tutorial (multi_step
   assertEqual(res.proposedSteps[2].afterSuccessOf, 2, 'step 3 depends on step 2');
 });
 
+Deno.test('Intent Regression: WhatsApp Web directory & native desktop intent preserved', async () => {
+  const wa = understandIntent('Open WhatsApp.');
+  assertEqual(wa.intent, 'open_website', 'Open WhatsApp -> open_website');
+  assertEqual(wa.target, 'WhatsApp', 'target is WhatsApp');
+  assertEqual(wa.parameters.url, 'https://web.whatsapp.com/', 'official WhatsApp Web URL');
+  assertEqual(wa.parameters.searchQuery, null, 'searchQuery is null');
+
+  const waTypo = understandIntent('Hi Mama, open watsapp web');
+  assertEqual(waTypo.intent, 'open_website', 'STT typo normalized to WhatsApp Web');
+  assertEqual(waTypo.parameters.url, 'https://web.whatsapp.com/', 'typo resolves official URL');
+
+  const waDesktop = understandIntent('Open WhatsApp desktop app');
+  assertEqual(waDesktop.intent, 'open_application', 'explicit desktop app preserves native intent');
+  assertEqual(waDesktop.executionLocation, 'device_companion', 'routes to device_companion');
+  assertEqual(waDesktop.parameters.application, 'whatsapp', 'application parameter is whatsapp');
+
+  const validated = validateDeviceAction('open_application', { application: 'whatsapp' });
+  assertEqual(validated.parameters.application, 'whatsapp', 'whatsapp allowed in device allowlist');
+
+  const dir = await performVerifiedWebResearch('WhatsApp');
+  assertEqual(dir.results[0]?.url, 'https://web.whatsapp.com/', 'trusted directory returns WhatsApp Web');
+  assertEqual(dir.results[0]?.verificationStatus, 'verified_official_website', 'marked verified official');
+});
+
+Deno.test('Intent Regression: YouTube multi-step preserves full "Python tutorial" query', () => {
+  const r1 = understandIntent('Open YouTube and play the first Python tutorial');
+  assertEqual(r1.intent, 'multi_step', 'multi_step intent');
+  assertEqual(r1.parameters.searchQuery, 'Python tutorial', 'searchQuery must not truncate tutorial');
+  assertEqual(r1.proposedSteps[1].parameters.query, 'Python tutorial', 'step 2 preserves full query');
+
+  const r2 = understandIntent('Open YouTube and play the first Python tutorial video on YouTube');
+  assertEqual(r2.intent, 'multi_step', 'multi_step with trailing video on YouTube');
+  assertEqual(r2.parameters.searchQuery, 'Python tutorial', 'strips filler while preserving tutorial');
+
+  const r3 = understandIntent('Start study mode.');
+  assertEqual(r3.intent, 'routine_trigger', 'Start study mode -> routine_trigger');
+  const r4 = understandIntent('Start my day.');
+  assertEqual(r4.intent, 'routine_trigger', 'Start my day -> routine_trigger');
+  const r5 = understandIntent('Open VS Code.');
+  assertEqual(r5.intent, 'open_application', 'Open VS Code -> open_application');
+});
+
 Deno.test('Intent 5: Open an unfamiliar website routes to verified web research', () => {
   const res = understandIntent('Open the official NSRIT website');
   assertEqual(res.intent, 'search_web', 'routes to search_web');

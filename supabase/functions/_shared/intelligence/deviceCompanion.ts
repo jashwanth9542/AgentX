@@ -70,6 +70,7 @@ const ALLOWED_APPS = new Set([
   'slack',
   'discord',
   'notion',
+  'whatsapp',
   'postman',
   'android studio',
 ]);

@@ -56,6 +56,11 @@ import {
   whatsappSendApprovedTemplate,
 } from '../providers/external.ts';
 import { isSafePublicUrl } from '../validation.ts';
+import {
+  normalizeMemoryInput,
+  selectRelevantMemories,
+  type MemoryRecord,
+} from '../intelligence/memoryEngine.ts';
 
 const MAX_ITERATIONS = 5;
 const MAX_TOOL_CALLS = 8;
@@ -161,32 +166,28 @@ export async function executeTool(
   }
 
   if (toolId === 'memory.save') {
-    const category = String(args.category ?? 'custom');
-    const allowedCategories = new Set([
-      'preferred_name',
-      'language',
-      'study_preferences',
-      'academic_subjects',
-      'working_hours',
-      'communication_preferences',
-      'frequent_apps',
-      'project_context',
-      'custom',
-    ]);
-    const safeCategory = allowedCategories.has(category) ? category : 'custom';
-    const key = String(args.key ?? '').slice(0, 120).trim();
-    const value = String(args.value ?? '').slice(0, 2000).trim();
-    if (!key || !value) {
-      return { saved: false, reason: 'Memory key and value cannot be empty.' };
-    }
-    if (/password|passcode|otp|one[- ]time[- ]code|token|secret|api[_-]?key|cvv|pin\s*(?:is|:)\s*\d{4,6}|card\s*number|bank\s*account|ifsc|upi\s*pin|sk-[a-z0-9]{16,}|aiza[0-9a-z_-]{20,}/i.test(`${key} ${value}`)) {
-      return { saved: false, reason: 'Sensitive credentials cannot be stored in AI memory.' };
+    const norm = normalizeMemoryInput({
+      category: args.category,
+      key: args.key,
+      value: args.value,
+      expiresAt: args.expiresAt,
+    });
+    if (!norm.ok) {
+      return { saved: false, reason: norm.reason };
     }
     const { error } = await admin
       .from('memories')
-      .insert({ user_id: userId, category: safeCategory, key, value });
+      .insert({
+        user_id: userId,
+        category: norm.category,
+        key: norm.key,
+        value: norm.value,
+        expires_at: norm.expiresAt,
+        source: 'user_chat_explicit',
+        confirmed: true,
+      });
     if (error) throw new Error('MEMORY_SAVE_FAILED');
-    return { saved: true, category: safeCategory, key, value };
+    return { saved: true, category: norm.category, key: norm.key, value: norm.value };
   }
 
   if (toolId === 'memory.delete') {
@@ -539,40 +540,14 @@ export async function runAgentTask(params: {
   const displayName = String(profile?.display_name ?? '').trim();
   const preferredLanguage = String(prefs?.language ?? 'en');
 
-  // Relevance-scored, token-budgeted memory selection (max 6 entries, max 1200 chars)
-  const qTokens = new Set(
-    params.command
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((t) => t.length >= 3),
-  );
-  const relevantMemories =
+  // Relevance-scored, token-budgeted memory selection (max 8 entries, max 1600 chars)
+  const memLine =
     prefs?.memory_enabled !== false && memories && memories.length > 0
-      ? memories
-          .map((m) => {
-            const hay = `${m.category} ${m.key} ${m.value}`.toLowerCase();
-            let score = m.category === 'preferred_name' || m.category === 'language' ? 2 : 0;
-            for (const tok of qTokens) if (hay.includes(tok)) score += 3;
-            return { m, score };
-          })
-          .filter((x) => x.score > 0)
-          .sort((a, b) => b.score - a.score)
-          .slice(0, 6)
-          .map((x) => x.m)
-      : [];
-
-  let memLine = 'Saved user memories: none relevant or memory disabled';
-  if (relevantMemories.length > 0) {
-    let chars = 0;
-    const kept: string[] = [];
-    for (const m of relevantMemories) {
-      const part = `[${m.category}] ${m.key}: ${m.value}`;
-      if (chars + part.length > 1200) break;
-      kept.push(part);
-      chars += part.length;
-    }
-    if (kept.length > 0) memLine = `Relevant user memories: ${kept.join('; ')}`;
-  }
+      ? selectRelevantMemories(memories as MemoryRecord[], params.command, {
+          maxItems: 8,
+          maxChars: 1600,
+        }).contextLine
+      : 'Saved user memories: none relevant or memory disabled';
 
   const contextSummary = [
     `User timezone: ${profile?.timezone ?? 'Asia/Kolkata'}`,

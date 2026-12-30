@@ -18,13 +18,19 @@ Deno.serve(async (req) => {
         .from('tasks')
         .update({ status: 'cancelled', completed_at: new Date().toISOString(), summary: 'Emergency stop activated.' })
         .eq('user_id', user.id)
-        .in('status', ['queued', 'understanding', 'planning', 'running', 'waiting_for_approval', 'waiting_for_permission']);
+        .in('status', ['queued', 'understanding', 'planning', 'running', 'waiting_for_approval', 'waiting_for_permission', 'waiting_for_device']);
 
       await admin
         .from('approvals')
         .update({ status: 'cancelled', decided_at: new Date().toISOString() })
         .eq('user_id', user.id)
         .eq('status', 'pending');
+
+      await admin
+        .from('device_actions')
+        .update({ status: 'cancelled' })
+        .eq('user_id', user.id)
+        .in('status', ['waiting_for_device', 'waiting_for_approval']);
 
       await admin.from('audit_logs').insert({
         user_id: user.id,
@@ -48,6 +54,13 @@ Deno.serve(async (req) => {
       .eq('task_id', body.taskId)
       .eq('user_id', user.id)
       .eq('status', 'pending');
+
+    await admin
+      .from('device_actions')
+      .update({ status: 'cancelled' })
+      .eq('task_id', body.taskId)
+      .eq('user_id', user.id)
+      .in('status', ['waiting_for_device', 'waiting_for_approval']);
 
     return jsonResponse(req, { status: 'cancelled', taskId: body.taskId });
   } catch (err) {

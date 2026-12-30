@@ -90,3 +90,6 @@ verify_jwt = true
 
 [functions.youtube-search]
 verify_jwt = true
+
+[functions.companion]
+verify_jwt = true

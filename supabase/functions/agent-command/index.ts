@@ -5,6 +5,7 @@ import { checkRateLimit } from '../_shared/rateLimit.ts';
 import { getSupabaseAdmin } from '../_shared/supabaseAdmin.ts';
 import { runAgentTask } from '../_shared/ai/orchestrator.ts';
 import { logDiagnostic, resolveCorrelationId } from '../_shared/diagnostics.ts';
+import { understandIntent } from '../_shared/intelligence/intentEngine.ts';
 
 interface CommandBody {
   command?: string;
@@ -192,16 +193,29 @@ Deno.serve(async (req) => {
       return jsonResponse(req, { taskId, conversationId, status: 'waiting_for_credentials', summary: setupMsg }, 200);
     }
 
+    // Structured intent understanding (fixes greeting prefixes like "Hi Mama, open YouTube")
+    const { data: prefs } = await admin
+      .from('user_preferences')
+      .select('assistant_name, wake_word_aliases')
+      .eq('user_id', user.id)
+      .maybeSingle();
+    const intent = understandIntent(command, {
+      correlationId,
+      assistantNames: prefs?.assistant_name ? [String(prefs.assistant_name)] : [],
+      aliases: Array.isArray(prefs?.wake_word_aliases) ? prefs.wake_word_aliases.map(String) : [],
+      hasConversationContext: Boolean(body.conversationId),
+    });
+
     const result = await runAgentTask({
       userId: user.id,
       taskId,
       conversationId,
-      command,
+      command: intent.normalizedCommand || command,
       selectedProviders: body.selectedProviders,
       correlationId,
     });
 
-    return jsonResponse(req, { taskId, conversationId, ...result, correlationId }, 200);
+    return jsonResponse(req, { taskId, conversationId, intent, ...result, correlationId }, 200);
   } catch (err) {
     const code = err instanceof Error ? err.message : 'INTERNAL_ERROR';
     const mapped: Record<string, { status: number; message: string; category: string }> = {

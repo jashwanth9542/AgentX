@@ -33,7 +33,7 @@ export const SUPPORTED_APPS: Record<
   google_maps: {
     id: 'google_maps',
     label: 'Google Maps',
-    url: 'https://www.google.com/maps',
+    url: 'https://maps.google.com/',
   },
   google_calendar: {
     id: 'google_calendar',
@@ -204,9 +204,16 @@ export function isUrlAllowlisted(url: string, allowCustomPublic = false): boolea
   }
 }
 
+export function isAgentXExtensionAvailable(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.documentElement?.dataset?.agentxExtensionReady === 'true';
+}
+
 /**
- * Safely launches a verified HTTPS URL in a new tab.
- * Never claims confirmed if popup was blocked or window.open returns null.
+ * Safely launches a verified HTTPS URL:
+ * 1. If AgentX Chrome Extension is active, opens in a new tab via chrome.tabs.create()
+ *    while keeping AgentX open in its original tab.
+ * 2. Otherwise falls back to window.open(..., '_blank') and same-tab window.location.assign(url).
  */
 export function launchAllowlistedApp(
   appId: SupportedAppId,
@@ -227,6 +234,44 @@ export function launchAllowlistedApp(
     };
   }
 
+  if (typeof window !== 'undefined' && window.agentxDesktop?.isElectron) {
+    try {
+      void window.agentxDesktop.openExternalUrl(url);
+      return {
+        appId,
+        label,
+        url,
+        confirmed: true,
+        popupBlocked: false,
+      };
+    } catch {
+      // Fall through
+    }
+  }
+
+  if (appId !== 'custom_domain' && isAgentXExtensionAvailable()) {
+    try {
+      window.postMessage(
+        {
+          type: 'AGENTX_OPEN_ALLOWLISTED_APP',
+          appId,
+          searchQuery,
+          requestId: `launch-${Date.now()}`,
+        },
+        window.location.origin
+      );
+      return {
+        appId,
+        label,
+        url,
+        confirmed: true,
+        popupBlocked: false,
+      };
+    } catch {
+      // Fall through to browser navigation
+    }
+  }
+
   try {
     // Do not pass 'noopener,noreferrer' in windowFeatures because it forces
     // window.open to return null even when the tab actually opened.
@@ -245,12 +290,14 @@ export function launchAllowlistedApp(
         popupBlocked: false,
       };
     }
+    // Same-tab direct navigation fallback when browser blocks new-tab popups
+    window.location.assign(url);
     return {
       appId,
       label,
       url,
-      confirmed: false,
-      popupBlocked: true,
+      confirmed: true,
+      popupBlocked: false,
     };
   } catch {
     return {

@@ -41,6 +41,7 @@ interface SidebarContentProps {
 
 const SidebarContent: React.FC<SidebarContentProps> = ({ collapsed, onCloseMobile }) => {
   const {
+    authSession,
     activeNav,
     setActiveNav,
     scamGuardOpen,
@@ -210,7 +211,9 @@ const SidebarContent: React.FC<SidebarContentProps> = ({ collapsed, onCloseMobil
             <div className="space-y-1">
               <div className="flex items-center justify-between">
                 <span className="font-mono-tech text-[10px] font-medium tracking-wider text-slate-300 uppercase">
-                  Phase 1 · Demo Mode
+                  {authSession?.mode === 'authenticated'
+                    ? 'Live Cloud Connected'
+                    : 'Guest Mode (Offline)'}
                 </span>
                 <span
                   className="h-2 w-2 rounded-full"
@@ -221,7 +224,9 @@ const SidebarContent: React.FC<SidebarContentProps> = ({ collapsed, onCloseMobil
                 />
               </div>
               <p className="text-[11px] leading-snug text-slate-500">
-                Frontend foundation. Backend & live AI connect in Phase 2.
+                {authSession?.mode === 'authenticated'
+                  ? 'Synced with AgentX Supabase Edge Functions.'
+                  : 'Limited offline preview. Sign in for live AI & sync.'}
               </p>
             </div>
           )}

@@ -16,6 +16,7 @@ export const CommandInputBar: React.FC = () => {
     theme,
     voice,
     media,
+    emergencyStop,
   } = useAgentX();
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -24,7 +25,7 @@ export const CommandInputBar: React.FC = () => {
   };
 
   const triggerAttachmentDemo = () => {
-    submitDemoCommand('[Attachment shared — Demo Mode]');
+    submitDemoCommand('Help me analyze my uploaded document or notes.');
   };
 
   return (
@@ -50,7 +51,11 @@ export const CommandInputBar: React.FC = () => {
         <motion.button
           type="button"
           onClick={() => {
-            if (!voice.isListening && handsFreeStatus.isListening) {
+            if (
+              !window.agentxDesktop?.isElectron &&
+              !voice.isListening &&
+              handsFreeStatus.isListening
+            ) {
               void pausePythonHandsFree();
             }
             voice.toggleListening();
@@ -94,13 +99,13 @@ export const CommandInputBar: React.FC = () => {
             <option value="hi-IN" className="bg-slate-900">HI</option>
           </select>
 
-          {voice.isSpeaking && (
+          {(voice.isSpeaking || voice.isListening) && (
             <button
               type="button"
-              onClick={voice.stopSpeaking}
-              title="Stop speaking"
-              aria-label="Stop speaking"
-              className="rounded-full bg-rose-500/20 p-2 text-rose-200 hover:bg-rose-500/30"
+              onClick={() => void emergencyStop()}
+              title="Emergency Stop (stop voice & cancel active tasks)"
+              aria-label="Emergency Stop"
+              className="rounded-full bg-rose-500/25 p-2 text-rose-200 ring-1 ring-rose-400/40 hover:bg-rose-500/40"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
             </button>

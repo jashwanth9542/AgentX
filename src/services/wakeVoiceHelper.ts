@@ -71,7 +71,7 @@ export function pickTaskCompletedReply(title?: string): string {
 
 const WAKE_PATTERNS: RegExp[] = [
   /^(?:hey|hello|hi)[,\s]+(?:agent\s*x|agent\s*ex|agent-x|agentx|agentix)\b[,:\s-]*(.*)$/i,
-  /^(?:hey)[,\s]+(?:mama|mamma|maava|mava|bro)\b[,:\s-]*(.*)$/i,
+  /^(?:hey|hello|hi)[,\s]+(?:mama|mamma|maava|mava|bro|buddy)\b[,:\s-]*(.*)$/i,
 ];
 
 export function matchWakePhrase(transcript: string): WakePhraseMatch {

@@ -74,6 +74,7 @@ export interface SearchLaunchResult {
   url: string;
   confirmed: boolean;
   popupBlocked: boolean;
+  position?: number;
 }
 
 export interface PendingReminderDraft {
@@ -210,6 +211,7 @@ export type ParsedCommand =
       normalizedText: string;
       provider: SearchProvider;
       query: string;
+      position?: number;
     }
   | {
       category: 'clarification_needed';
@@ -284,7 +286,8 @@ export type ParsedCommand =
         | 'family_professional'
         | 'family_general'
         | 'accessibility_large_text'
-        | 'accessibility_slow_speech';
+        | 'accessibility_slow_speech'
+        | 'minimize_agentx';
     }
   | {
       category: 'ai_fallback';

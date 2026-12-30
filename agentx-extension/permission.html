@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AgentX Microphone Setup</title>
+    <link rel="stylesheet" href="sidepanel/style.css" />
+    <style>
+      .perm-wrap {
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      .perm-card {
+        width: 100%;
+        max-width: 440px;
+        background: rgba(15, 22, 42, 0.9);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 20px;
+        padding: 28px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      }
+      .perm-title {
+        font-size: 20px;
+        font-weight: 700;
+      }
+      .perm-desc {
+        font-size: 13px;
+        line-height: 1.55;
+        color: #cbd5e1;
+      }
+      .perm-status {
+        font-size: 13px;
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+      }
+      .perm-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="perm-wrap">
+      <section class="perm-card">
+        <div class="ax-brand">
+          <span class="ax-dot"></span>
+          <span>AgentX Browser Companion</span>
+        </div>
+
+        <h1 class="perm-title">Enable Microphone Access</h1>
+        <p class="perm-desc">
+          Chrome requires microphone permission to be granted in a normal browser tab before the AgentX Side Panel can listen for wake phrases like <strong>Hey Mama</strong>, <strong>Hey Mava</strong>, <strong>Hey Bro</strong>, and <strong>Hey AgentX</strong>.
+        </p>
+
+        <div id="perm-status" class="perm-status">
+          Click below to allow microphone access. No audio is recorded or stored.
+        </div>
+
+        <div class="perm-actions">
+          <button id="grant-mic-btn" type="button" class="ax-btn ax-btn-primary">
+            Grant Microphone Access
+          </button>
+          <button id="return-yt-btn" type="button" class="ax-btn" style="display: none;">
+            Return to YouTube
+          </button>
+        </div>
+
+        <p class="ax-privacy">
+          AgentX immediately releases the temporary microphone check stream once permission is granted.
+        </p>
+      </section>
+    </main>
+
+    <script src="permission.js"></script>
+  </body>
+</html>

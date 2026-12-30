@@ -157,7 +157,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     <div className="relative flex min-h-screen w-full items-center justify-center overflow-x-hidden overflow-y-auto bg-[#070a14] px-4 py-5 text-white sm:px-8 lg:py-6">
       {/* Exact Cozy Realistic Studio Background Asset from AgentX Dashboard */}
       <img
-        src="/studio-night.jpg"
+        src="./studio-night.jpg"
         alt=""
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 z-0 h-full w-full object-cover object-center"

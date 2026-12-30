@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AgentX Companion</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="ax-shell">
+      <header class="ax-header">
+        <div class="ax-brand">
+          <span class="ax-dot"></span>
+          <span>AgentX</span>
+          <span class="ax-badge">YouTube</span>
+        </div>
+        <select id="lang-select" aria-label="Voice language" class="ax-select">
+          <option value="en-IN">EN</option>
+          <option value="te-IN">TE</option>
+          <option value="hi-IN">HI</option>
+        </select>
+      </header>
+
+      <section class="ax-robot-stage" aria-live="polite">
+        <div id="robot-avatar" class="ax-robot" data-mood="idle">
+          <svg viewBox="0 0 120 120" class="ax-robot-svg" aria-hidden="true">
+            <defs>
+              <radialGradient id="axHead" cx="35%" cy="25%" r="75%">
+                <stop offset="0%" stop-color="#ffffff" />
+                <stop offset="65%" stop-color="#dce4f0" />
+                <stop offset="100%" stop-color="#94a3b8" />
+              </radialGradient>
+            </defs>
+            <line x1="60" y1="10" x2="60" y2="24" stroke="#94a3b8" stroke-width="3" stroke-linecap="round" />
+            <circle cx="60" cy="9" r="5" class="ax-antenna-light" />
+            <rect x="22" y="24" width="76" height="58" rx="22" fill="url(#axHead)" />
+            <rect x="30" y="34" width="60" height="36" rx="14" fill="#070b16" />
+            <ellipse cx="46" cy="51" rx="6" ry="8" class="ax-eye" />
+            <ellipse cx="74" cy="51" rx="6" ry="8" class="ax-eye" />
+            <path d="M 52 60 Q 60 65 68 60" fill="none" stroke-width="2.5" stroke-linecap="round" class="ax-mouth" />
+            <rect x="38" y="86" width="44" height="22" rx="10" fill="url(#axHead)" />
+            <circle cx="60" cy="97" r="4" class="ax-core" />
+          </svg>
+        </div>
+
+        <div class="ax-status-pill">
+          <span id="status-dot" class="ax-status-dot"></span>
+          <span id="voice-status">Voice disabled</span>
+        </div>
+      </section>
+
+      <section class="ax-controls">
+        <button id="toggle-handsfree" type="button" class="ax-btn ax-btn-primary">
+          Enable Hands-Free
+        </button>
+        <button id="stop-listening" type="button" class="ax-btn ax-btn-danger" disabled>
+          Stop Listening
+        </button>
+      </section>
+
+      <div class="ax-mode-row">
+        <button id="direct-mode-btn" type="button" class="ax-chip">
+          Direct Voice Mode: Off
+        </button>
+        <button id="diag-toggle-btn" type="button" class="ax-chip">
+          Diagnostics
+        </button>
+      </div>
+
+      <section id="diag-panel" class="ax-card ax-diag-panel" style="display: none;">
+        <span class="ax-label">Live Voice Diagnostics (Temporary)</span>
+        <div class="ax-diag-grid">
+          <div>Mic permission: <strong id="d-perm">unknown</strong></div>
+          <div>Recognition running: <strong id="d-running">No</strong></div>
+          <div>Audio detected: <strong id="d-audio">No</strong></div>
+          <div>Interim: <strong id="d-interim">—</strong></div>
+          <div>Raw transcript: <strong id="d-final">—</strong></div>
+          <div>Normalized: <strong id="d-norm">—</strong></div>
+          <div>Wake detected: <strong id="d-wake">No</strong></div>
+          <div>Detected intent: <strong id="d-parsed">—</strong></div>
+          <div>Selected index: <strong id="d-index">—</strong></div>
+          <div>Eligible videos: <strong id="d-eligible">—</strong></div>
+          <div>Execution result: <strong id="d-exec">—</strong></div>
+          <div>Last error: <strong id="d-error">None</strong></div>
+          <div>Stop reason: <strong id="d-stop">None</strong></div>
+        </div>
+      </section>
+
+      <section class="ax-feedback">
+        <div class="ax-card">
+          <span class="ax-label">Current Command</span>
+          <p id="current-command" class="ax-value">—</p>
+        </div>
+        <div class="ax-card">
+          <span class="ax-label">Action Result</span>
+          <p id="action-result" class="ax-value">Ready for YouTube commands.</p>
+        </div>
+      </section>
+
+      <form id="command-form" class="ax-input-row">
+        <input
+          id="command-input"
+          type="text"
+          placeholder="Type command (e.g. Search Python)..."
+          autocomplete="off"
+        />
+        <button type="submit" class="ax-btn ax-btn-send">Run</button>
+      </form>
+
+      <div class="ax-quick-grid">
+        <button type="button" class="ax-chip" data-cmd="Select the first video">1st Video</button>
+        <button type="button" class="ax-chip" data-cmd="Pause">Pause</button>
+        <button type="button" class="ax-chip" data-cmd="Resume">Resume</button>
+        <button type="button" class="ax-chip" data-cmd="Mute">Mute</button>
+        <button type="button" class="ax-chip" data-cmd="Forward 10 seconds">+10s</button>
+        <button type="button" class="ax-chip" data-cmd="Request fullscreen">Fullscreen</button>
+      </div>
+
+      <footer class="ax-privacy">
+        Active on youtube.com only. No audio recordings or browsing data are stored.
+      </footer>
+    </main>
+
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>

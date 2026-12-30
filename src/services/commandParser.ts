@@ -12,7 +12,7 @@ import { parseYouTubeVideoId } from './youtubePlayerService';
 const WAKE_PREFIXES = [
   /^(?:hey|hello|hi)[,\s]+agent\s*(?:x|ex|ix)[,:\s-]*/i,
   /^agent\s*(?:x|ex|ix)[,:\s-]*/i,
-  /^hey[,\s]+(?:mama|mamma|maava|mava|bro|buddy)[,:\s-]*/i,
+  /^(?:hey|hello|hi)[,\s]+(?:mama|mamma|maava|mava|bro|buddy)[,:\s-]*/i,
   /^mava[,:\s-]*/i,
   /^మావ[,:\s-]*/i,
   /^मावा[,:\s-]*/i,
@@ -29,6 +29,7 @@ export function normalizeCommandText(raw: string): string {
       break;
     }
   }
+  text = text.replace(/^(open|launch|start|visit|go to)\s+(?:the|a|an)\s+/i, '$1 ');
   return text.trim();
 }
 
@@ -505,6 +506,10 @@ export function parseVoiceOrTextCommand(rawText: string): ParsedCommand {
     };
   }
 
+  if (/\b(minimi[sz]e\s+agent\s*x|hide\s+agent\s*x|minimi[sz]e\s+window)\b/i.test(lower)) {
+    return { category: 'app_navigation', rawText, normalizedText: normalized, specialTarget: 'minimize_agentx' };
+  }
+
   if (/\b(switch\s+(?:to\s+)?student\s+mode|enable\s+student\s+mode)\b/i.test(lower)) {
     return { category: 'app_navigation', rawText, normalizedText: normalized, specialTarget: 'family_student' };
   }
@@ -858,6 +863,47 @@ export function parseVoiceOrTextCommand(rawText: string): ParsedCommand {
       provider: 'youtube',
       query: playOnlineMatch[1].replace(/\s+on\s+youtube$/i, '').trim(),
     };
+  }
+
+  // Multi-step YouTube: "Open YouTube and play the first Python tutorial"
+  const multiStepYtMatch = normalized.match(
+    /^(?:open|go\s+to|launch)\s+youtube\s+(?:and|,)\s+(?:search|find|play|watch)\s+(?:the\s+)?(?:(first|1st|second|2nd|third|3rd|top)\s+)?(.+?)(?:\s+video)?$/i
+  );
+  if (multiStepYtMatch?.[2]) {
+    const ord = (multiStepYtMatch[1] ?? '').toLowerCase();
+    const pos =
+      ord === 'second' || ord === '2nd'
+        ? 2
+        : ord === 'third' || ord === '3rd'
+        ? 3
+        : 1;
+    return {
+      category: 'web_search',
+      rawText,
+      normalizedText: normalized,
+      provider: 'youtube',
+      query: multiStepYtMatch[2].trim(),
+      position: pos,
+    };
+  }
+
+  // Priority 4B: Deterministic Allowlisted Web App Launch (before search & AI fallback)
+  if (
+    OPEN_VERBS_ANYWHERE.test(normalized) &&
+    !/^(?:search|find|play|watch)\s+.+\s+(?:on|in)\s+(?:youtube|google|maps|wikipedia|bing)\b/i.test(
+      normalized
+    )
+  ) {
+    for (const entry of APP_KEYWORDS) {
+      if (entry.patterns.some((p) => p.test(normalized))) {
+        return {
+          category: 'app_launch',
+          rawText,
+          normalizedText: normalized,
+          appId: entry.id,
+        };
+      }
+    }
   }
 
   // Priority 5A: Explicit Video / YouTube Search

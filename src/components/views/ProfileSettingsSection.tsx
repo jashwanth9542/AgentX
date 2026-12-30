@@ -1,11 +1,18 @@
 import React, { useState } from 'react';
-import { Check, RotateCcw, Square, User, Volume2 } from 'lucide-react';
+import { Check, Plus, RotateCcw, ShieldOff, Square, Trash2, User, Volume2 } from 'lucide-react';
 import {
   FAMILY_PROFILE_LIST,
   familyProfileToUserType,
   userTypeToFamilyProfile,
 } from '../../config/familyProfiles';
 import { AgentXLogo } from '../common/AgentXLogo';
+import { validatePublicHttpsUrl } from '../../services/appLauncher';
+import { detectRuntimeCapabilities } from '../../services/platformAdapters';
+import {
+  loadPersonalShortcuts,
+  savePersonalShortcuts,
+} from '../../services/universalDiscoveryService';
+import type { PersonalShortcut, PlatformCapabilities } from '../../types/platform';
 import {
   startOAuthConnection,
   type OAuthProviderId,
@@ -31,7 +38,21 @@ export const ProfileSettingsSection: React.FC = () => {
   authSession,
   logoutAccount,
   clearAccountPersonalData,
+  media,
   } = useAgentX();
+
+  const accountId = authSession?.userId || 'guest';
+  const [shortcuts, setShortcuts] = React.useState<PersonalShortcut[]>(() =>
+    loadPersonalShortcuts(accountId)
+  );
+  const [shortcutName, setShortcutName] = React.useState('');
+  const [shortcutUrl, setShortcutUrl] = React.useState('');
+  const [shortcutError, setShortcutError] = React.useState<string | null>(null);
+  const [capabilities, setCapabilities] = React.useState<PlatformCapabilities | null>(null);
+
+  React.useEffect(() => {
+    void detectRuntimeCapabilities().then(setCapabilities);
+  }, []);
 
   const [subjectsText, setSubjectsText] = useState(
     studentProfile.subjects.join(', ')
@@ -676,6 +697,140 @@ export const ProfileSettingsSection: React.FC = () => {
             </button>
           ))}
         </div>
+      </div>
+
+      {/* Personal Shortcuts & Central Permissions Dashboard */}
+      <div className="border-t border-white/10 pt-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+            Personal Shortcuts (Account-Isolated)
+          </h3>
+          <span className="text-[11px] text-slate-400">
+            Say &ldquo;Open [shortcut name]&rdquo;
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <input
+            type="text"
+            value={shortcutName}
+            onChange={(e) => setShortcutName(e.target.value)}
+            placeholder="Shortcut name (e.g., college portal)"
+            className="rounded-xl border border-white/10 bg-black/30 px-3 py-1.5 text-xs text-white placeholder-slate-500"
+          />
+          <input
+            type="url"
+            value={shortcutUrl}
+            onChange={(e) => setShortcutUrl(e.target.value)}
+            placeholder="https://erp.example.edu"
+            className="rounded-xl border border-white/10 bg-black/30 px-3 py-1.5 text-xs text-white placeholder-slate-500"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              setShortcutError(null);
+              const valid = validatePublicHttpsUrl(shortcutUrl);
+              if (!shortcutName.trim() || !valid) {
+                setShortcutError('Enter a shortcut name and valid public https:// URL.');
+                return;
+              }
+              const next: PersonalShortcut[] = [
+                {
+                  id: `sc-${Date.now()}`,
+                  name: shortcutName.trim(),
+                  destination: valid,
+                  action: 'open_url',
+                  deviceType: 'web',
+                  createdAt: new Date().toISOString(),
+                },
+                ...shortcuts,
+              ];
+              setShortcuts(next);
+              savePersonalShortcuts(next, accountId);
+              setShortcutName('');
+              setShortcutUrl('');
+            }}
+            className="inline-flex items-center justify-center gap-1 rounded-xl border border-cyan-400/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-100 hover:bg-cyan-500/25"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Save Shortcut
+          </button>
+        </div>
+        {shortcutError && <p className="text-[11px] text-rose-300">{shortcutError}</p>}
+        {shortcuts.length > 0 && (
+          <div className="space-y-1.5">
+            {shortcuts.map((s) => (
+              <div
+                key={s.id}
+                className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-black/25 px-3 py-1.5 text-xs"
+              >
+                <div className="min-w-0">
+                  <span className="font-medium text-white">{s.name}</span>
+                  <span className="ml-2 truncate text-[11px] text-slate-400">
+                    {s.destination}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = shortcuts.filter((item) => item.id !== s.id);
+                    setShortcuts(next);
+                    savePersonalShortcuts(next, accountId);
+                  }}
+                  aria-label={`Delete shortcut ${s.name}`}
+                  className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-200"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Central Permissions & Global Emergency Stop */}
+      <div className="border-t border-white/10 pt-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+            Permissions, Capabilities &amp; Emergency Stop
+          </h3>
+          <button
+            type="button"
+            onClick={() => {
+              voice.stopListening();
+              voice.stopSpeaking();
+              media.stopAllStreams();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/45 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-100 hover:bg-rose-500/30"
+          >
+            <ShieldOff className="h-3.5 w-3.5" />
+            Emergency Stop (Revoke Active Mic/Cam/Screen)
+          </button>
+        </div>
+        {capabilities && (
+          <div className="flex flex-wrap gap-1.5 text-[11px]">
+            {(
+              [
+                ['Platform', capabilities.platform],
+                ['Voice', capabilities.voiceRecognition],
+                ['Speech', capabilities.speechSynthesis],
+                ['Browser Nav', capabilities.browserNavigation],
+                ['Camera', capabilities.camera],
+                ['Screen', capabilities.screenAssistance],
+                ['Notifications', capabilities.notifications],
+                ['Contacts', capabilities.contacts],
+                ['Dialer', capabilities.dialer],
+              ] as const
+            ).map(([label, status]) => (
+              <span
+                key={label}
+                className="rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1 text-slate-300"
+              >
+                <strong className="text-white">{label}:</strong>{' '}
+                {String(status).replace(/_/g, ' ')}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* About AgentX Branding */}

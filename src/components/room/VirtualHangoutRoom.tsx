@@ -143,6 +143,7 @@ export const VirtualHangoutRoom: React.FC = () => {
     lastDemoNotice,
     authSession,
     logoutAccount,
+    commandDiagnostic,
   } = useAgentX();
 
   const prefersReducedMotion = useReducedMotion();
@@ -351,7 +352,7 @@ export const VirtualHangoutRoom: React.FC = () => {
         style={{ x: parallaxX, y: parallaxY }}
       >
         <img
-          src="/studio-night.jpg"
+          src="./studio-night.jpg"
           alt=""
           className="h-full w-full object-cover object-center transition-all duration-1000"
           style={{
@@ -1148,6 +1149,18 @@ export const VirtualHangoutRoom: React.FC = () => {
                       </span>
                     </div>
                     <div className="space-y-0.5 font-mono-tech text-[10px]">
+                      <div className="truncate">
+                        Engine: {voice.recognitionEngine}
+                      </div>
+                      <div className="truncate">
+                        Active recognizer: {voice.activeRecognizer || 'Auto'}
+                      </div>
+                      <div className="truncate">
+                        Recognizers:{' '}
+                        {voice.availableRecognizers.length > 0
+                          ? voice.availableRecognizers.join(', ')
+                          : '—'}
+                      </div>
                       <div>Saved hands-free: {autoListenOnOpen ? 'On' : 'Off'}</div>
                       <div>Mic permission: {voice.micPermission}</div>
                       <div>
@@ -1173,6 +1186,26 @@ export const VirtualHangoutRoom: React.FC = () => {
                           ? 'Muted'
                           : 'Ready'}
                       </div>
+                      <div className="mt-1 border-t border-white/10 pt-1 text-cyan-200">
+                        Desktop bridge: {commandDiagnostic.desktopBridgeAvailable ? 'Connected' : 'Browser only'}
+                      </div>
+                      <div className="truncate">
+                        Cmd: {commandDiagnostic.recognizedTranscript}
+                      </div>
+                      <div className="truncate">
+                        Intent: {commandDiagnostic.parsedIntent}
+                      </div>
+                      <div className="truncate">
+                        Handler: {commandDiagnostic.selectedHandler}
+                      </div>
+                      <div className="truncate text-emerald-300">
+                        Result: {commandDiagnostic.executionResult}
+                      </div>
+                      {commandDiagnostic.errorMessage && (
+                        <div className="truncate text-rose-300">
+                          Err: {commandDiagnostic.errorMessage}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

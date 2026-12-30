@@ -18,6 +18,7 @@ const ActivityPanelContent: React.FC<{ onCloseMobile?: () => void }> = ({
   onCloseMobile,
 }) => {
   const {
+    authSession,
     theme,
     companionMood,
     currentObjective,
@@ -41,7 +42,7 @@ const ActivityPanelContent: React.FC<{ onCloseMobile?: () => void }> = ({
 
         <div className="flex items-center gap-2">
           <span className="font-mono-tech rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] text-slate-300 uppercase">
-            Demo Mode
+            {authSession?.mode === 'authenticated' ? 'Live Cloud' : 'Guest Offline'}
           </span>
           {onCloseMobile && (
             <button
@@ -60,7 +61,9 @@ const ActivityPanelContent: React.FC<{ onCloseMobile?: () => void }> = ({
       <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
         <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-400">
           <span>Agent Status</span>
-          <span className="font-mono-tech text-[10px] text-slate-500">SIMULATED</span>
+          <span className="font-mono-tech text-[10px] text-slate-500">
+            {authSession?.mode === 'authenticated' ? 'LIVE' : 'OFFLINE'}
+          </span>
         </div>
         <div className="flex items-center gap-2.5">
           <span
@@ -75,7 +78,9 @@ const ActivityPanelContent: React.FC<{ onCloseMobile?: () => void }> = ({
               ? 'Online · Ambient Idle'
               : companionMood === 'sleeping'
               ? 'Resting · Sleep Mode'
-              : `${companionMood} · Demo Mode`}
+              : `${companionMood} · ${
+                  authSession?.mode === 'authenticated' ? 'Live' : 'Offline'
+                }`}
           </span>
         </div>
       </div>

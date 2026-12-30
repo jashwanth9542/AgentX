@@ -108,7 +108,10 @@ export function useVoiceCommunication(options: UseVoiceCommunicationOptions = {}
     onVoiceError,
   } = options;
 
-  const speechRecognitionSupported = Boolean(getSpeechRecognitionCtor());
+  const isElectronNativeVoice =
+    typeof window !== 'undefined' && Boolean(window.agentxDesktop?.isElectron);
+  const speechRecognitionSupported =
+    isElectronNativeVoice || Boolean(getSpeechRecognitionCtor());
   const speechSynthesisSupported = isSpeechSynthesisSupported();
 
   const [availableVoices, setAvailableVoices] = useState<VoiceOptionInfo[]>(() =>
@@ -130,6 +133,13 @@ export function useVoiceCommunication(options: UseVoiceCommunicationOptions = {}
   const [lastRecognitionError, setLastRecognitionError] = useState<string | null>(null);
   const [lastStopReason, setLastStopReason] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [availableRecognizers, setAvailableRecognizers] = useState<string[]>([]);
+  const [activeRecognizer, setActiveRecognizer] = useState<string | null>(null);
+  const recognitionEngine = isElectronNativeVoice
+    ? 'Windows System.Speech.Recognition'
+    : getSpeechRecognitionCtor()
+    ? 'Web Speech API'
+    : 'Unsupported';
   const [lastSpokenText, setLastSpokenText] = useState<string>('');
   const [speechBoundaryTick, setSpeechBoundaryTick] = useState(0);
   const speechGenerationRef = useRef(0);
@@ -210,8 +220,125 @@ export function useVoiceCommunication(options: UseVoiceCommunicationOptions = {}
     onVoiceError,
   ]);
 
-  // Track microphone permission status dynamically
+  // Track microphone permission & Electron native speech recognition bridge
   useEffect(() => {
+    if (isElectronNativeVoice && window.agentxDesktop) {
+      let cancelled = false;
+      void window.agentxDesktop.getVoiceDiagnostics?.().then((diag) => {
+        if (cancelled || !diag) return;
+        if (diag.installedRecognizers) setAvailableRecognizers(diag.installedRecognizers);
+        if (diag.activeRecognizer !== undefined) setActiveRecognizer(diag.activeRecognizer);
+        if (diag.lastError) setLastRecognitionError(diag.lastError);
+        if (diag.status === 'LISTENING') {
+          isRecognitionRunningRef.current = true;
+          setIsRecognitionRunning(true);
+          setIsListening(true);
+          setMicPermission('granted');
+        }
+      });
+
+      const unsubInfo = window.agentxDesktop.onBackgroundVoiceInfo?.((info) => {
+        if (info.installedRecognizers) setAvailableRecognizers(info.installedRecognizers);
+        if (info.activeRecognizer !== undefined) setActiveRecognizer(info.activeRecognizer);
+      });
+
+      const unsubStatus = window.agentxDesktop.onBackgroundVoiceStatus((st) => {
+        if (st === 'LISTENING') {
+          isRecognitionRunningRef.current = true;
+          consecutiveErrorsRef.current = 0;
+          setIsRecognitionRunning(true);
+          setIsListening(true);
+          setNeedsActivation(false);
+          setLastRecognitionError(null);
+          setVoiceError(null);
+          setMicPermission('granted');
+          if (phaseRef.current === 'idle') {
+            setVoicePhase('command_listening');
+          } else if (
+            phaseRef.current === 'command_listening' ||
+            phaseRef.current === 'followup_listening'
+          ) {
+            callbacksRef.current.onListeningChange?.(true);
+          }
+        } else if (st === 'STOPPED' || st === 'ERROR') {
+          isRecognitionRunningRef.current = false;
+          setIsRecognitionRunning(false);
+          setIsListening(false);
+          callbacksRef.current.onListeningChange?.(false);
+          if (st === 'STOPPED') {
+            setLastStopReason((prev) => prev ?? 'Windows speech engine stopped');
+            if (
+              !isSpeakingRef.current &&
+              !handsFreeRef.current &&
+              phaseRef.current !== 'processing'
+            ) {
+              setVoicePhase('idle');
+            }
+          }
+        }
+      });
+
+      const unsubError = window.agentxDesktop.onBackgroundVoiceError((errText) => {
+        isRecognitionRunningRef.current = false;
+        setIsRecognitionRunning(false);
+        setIsListening(false);
+        setLastRecognitionError(errText);
+        setVoiceError(errText);
+        setLastStopReason(`Windows speech error: ${errText}`);
+        if (
+          errText.toLowerCase().includes('permission') ||
+          errText.toLowerCase().includes('denied')
+        ) {
+          setMicPermission('denied');
+        }
+        callbacksRef.current.onVoiceError?.(errText);
+      });
+
+      const unsubTranscript = window.agentxDesktop.onBackgroundVoiceTranscript((text) => {
+        if (isSpeakingRef.current) return;
+        const clean = text.trim();
+        if (!clean) return;
+        setInterimTranscript('');
+        setLastRecognizedPhrase(clean);
+
+        if (phaseRef.current === 'wake_listening') {
+          const wake = matchWakePhrase(clean);
+          if (!wake.matched) return;
+          callbacksRef.current.onWakeDetected?.();
+          if (wake.remainder) {
+            if (followupTimerRef.current !== null) {
+              window.clearTimeout(followupTimerRef.current);
+              followupTimerRef.current = null;
+            }
+            setVoicePhase('processing');
+            callbacksRef.current.onFinalTranscript?.(wake.remainder);
+            return;
+          }
+          const greeting = getWakeResponseByLanguage(
+            languageRef.current,
+            localeRef.current
+          );
+          speakRef.current(greeting, 'command_listening');
+          return;
+        }
+
+        if (followupTimerRef.current !== null) {
+          window.clearTimeout(followupTimerRef.current);
+          followupTimerRef.current = null;
+        }
+        setVoicePhase('processing');
+        callbacksRef.current.onFinalTranscript?.(clean);
+      });
+
+      return () => {
+        cancelled = true;
+        unsubInfo?.();
+        unsubStatus();
+        unsubError();
+        unsubTranscript();
+      };
+    }
+
     if (!speechRecognitionSupported) {
       return;
     }
@@ -242,7 +369,7 @@ export function useVoiceCommunication(options: UseVoiceCommunicationOptions = {}
         permStatus.onchange = null;
       }
     };
-  }, [speechRecognitionSupported]);
+  }, [isElectronNativeVoice, setVoicePhase, speechRecognitionSupported]);
 
   const clearVoiceTimers = useCallback(() => {
     if (restartTimerRef.current !== null) {
@@ -259,6 +386,15 @@ export function useVoiceCommunication(options: UseVoiceCommunicationOptions = {}
     if (restartTimerRef.current !== null) {
       window.clearTimeout(restartTimerRef.current);
       restartTimerRef.current = null;
+    }
+    if (isElectronNativeVoice) {
+      void window.agentxDesktop?.stopBackgroundVoice();
+      isRecognitionRunningRef.current = false;
+      setIsRecognitionRunning(false);
+      setIsListening(false);
+      setInterimTranscript('');
+      callbacksRef.current.onListeningChange?.(false);
+      return;
     }
     if (recognitionRef.current) {
       try {
@@ -277,7 +413,7 @@ export function useVoiceCommunication(options: UseVoiceCommunicationOptions = {}
     setIsListening(false);
     setInterimTranscript('');
     callbacksRef.current.onListeningChange?.(false);
-  }, []);
+  }, [isElectronNativeVoice]);
 
   const startFollowupTimeout = useCallback(() => {
     if (followupTimerRef.current !== null) {
@@ -300,6 +436,26 @@ export function useVoiceCommunication(options: UseVoiceCommunicationOptions = {}
       const nextPhase =
         targetPhase ?? (phaseRef.current === 'idle' ? 'command_listening' : phaseRef.current);
       setVoicePhase(nextPhase);
+
+      if (isElectronNativeVoice && window.agentxDesktop) {
+        setVoiceError(null);
+        setLastRecognitionError(null);
+        void window.agentxDesktop.startBackgroundVoice().then((res) => {
+          if (!res.ok) {
+            const msg = res.error || 'Windows Speech Recognition could not be started.';
+            setLastRecognitionError(msg);
+            setVoiceError(msg);
+            setVoicePhase('idle');
+            callbacksRef.current.onVoiceError?.(msg);
+          } else {
+            isRecognitionRunningRef.current = true;
+            setIsRecognitionRunning(true);
+            setIsListening(true);
+            setMicPermission('granted');
+          }
+        });
+        return;
+      }
 
       const Ctor = getSpeechRecognitionCtor();
       if (!Ctor) {
@@ -505,7 +661,7 @@ export function useVoiceCommunication(options: UseVoiceCommunicationOptions = {}
         setVoicePhase('idle');
       }
     },
-    [clearVoiceTimers, setVoicePhase, stopListening]
+    [clearVoiceTimers, isElectronNativeVoice, setVoicePhase, stopListening]
   );
 
   // Manual push-to-talk (separate from persistent hands-free mode)
@@ -570,8 +726,8 @@ export function useVoiceCommunication(options: UseVoiceCommunicationOptions = {}
         return;
       }
 
-      // Suspend recognition before speaking so robot cannot recognize its own voice
-      if (recognitionRef.current) {
+      // Suspend browser recognition before speaking so robot cannot recognize its own voice
+      if (!isElectronNativeVoice && recognitionRef.current) {
         setLastStopReason('Suspended during speech synthesis');
         stopListening();
       }
@@ -616,7 +772,11 @@ export function useVoiceCommunication(options: UseVoiceCommunicationOptions = {}
               if (target === 'followup_listening') {
                 startFollowupTimeout();
               }
-              startListening(target, { continuous: true });
+              if (isElectronNativeVoice && isRecognitionRunningRef.current) {
+                setVoicePhase(target);
+              } else {
+                startListening(target, { continuous: true });
+              }
             }
           }, 350);
         } else {
@@ -689,6 +849,7 @@ export function useVoiceCommunication(options: UseVoiceCommunicationOptions = {}
       speakChunkAt(0);
     },
     [
+      isElectronNativeVoice,
       preferredVoiceURI,
       voiceByLocale,
       setVoicePhase,
@@ -809,6 +970,9 @@ export function useVoiceCommunication(options: UseVoiceCommunicationOptions = {}
     lastRecognitionError,
     lastStopReason,
     voiceError,
+    recognitionEngine,
+    availableRecognizers,
+    activeRecognizer,
     lastSpokenText,
     speechBoundaryTick,
     availableVoices,

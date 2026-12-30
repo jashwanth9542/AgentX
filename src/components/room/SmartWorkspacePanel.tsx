@@ -97,16 +97,53 @@ export const SmartWorkspacePanel: React.FC = () => {
 
       {pendingBackendApproval && (
         <div className="rounded-xl border border-amber-400/40 bg-amber-500/15 p-3 text-xs text-amber-100">
-          <div className="font-semibold">Human Approval Required</div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold">Human Approval Required</span>
+            {typeof pendingBackendApproval.riskLevel === 'number' && (
+              <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-semibold">
+                Risk Level {pendingBackendApproval.riskLevel}
+              </span>
+            )}
+          </div>
           <p className="mt-1 text-amber-50/90">{pendingBackendApproval.summary}</p>
-          <div className="mt-2.5 flex gap-2">
+          <div className="mt-2 space-y-0.5 text-[11px] text-amber-100/80">
+            {pendingBackendApproval.actionName && (
+              <div>Action: {pendingBackendApproval.actionName}</div>
+            )}
+            {pendingBackendApproval.provider && (
+              <div>Provider: {pendingBackendApproval.provider}</div>
+            )}
+            {pendingBackendApproval.status && (
+              <div>Status: {pendingBackendApproval.status}</div>
+            )}
+            {pendingBackendApproval.expiresAt && (
+              <div>
+                Expires: {new Date(pendingBackendApproval.expiresAt).toLocaleString()}
+              </div>
+            )}
+            {pendingBackendApproval.proposedPayload && (
+              <pre className="mt-1 max-h-24 overflow-auto rounded-lg bg-black/40 p-2 font-mono-tech text-[10px] text-amber-50">
+                {JSON.stringify(pendingBackendApproval.proposedPayload, null, 2)}
+              </pre>
+            )}
+          </div>
+          <div className="mt-2.5 flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => void resolveBackendApproval('approve')}
+              onClick={() => void resolveBackendApproval('approve', false)}
               className="rounded-lg bg-emerald-400 px-3 py-1.5 font-semibold text-slate-950 hover:bg-emerald-300"
             >
-              Approve &amp; Execute
+              Allow Once
             </button>
+            {(pendingBackendApproval.riskLevel ?? 3) <= 2 && (
+              <button
+                type="button"
+                onClick={() => void resolveBackendApproval('approve', true)}
+                className="rounded-lg border border-emerald-400/40 bg-emerald-500/20 px-3 py-1.5 font-semibold text-emerald-100 hover:bg-emerald-500/30"
+              >
+                Remember Permission
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void resolveBackendApproval('reject')}

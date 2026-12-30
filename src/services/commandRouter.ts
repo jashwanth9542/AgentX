@@ -45,6 +45,7 @@ export interface CommandRouterHandlers {
   onEnableEasyMode: () => void;
   onSwitchFamilyProfile?: (profile: FamilyProfileId) => void;
   onSetAccessibilityFlag?: (flag: 'large_text' | 'slow_speech') => void;
+  onMinimizeAgentX?: () => void;
   onOpenScamGuard: () => void;
   onOpenVision: (hint?: 'screen' | 'camera' | null) => void;
   onOpenMediLens: (hint?: MediLensActionHint) => void;
@@ -134,10 +135,18 @@ export function routeCommand(
 
     case 'web_search': {
       const searchRes = launchWebSearch(parsed.provider, parsed.query);
+      if (parsed.position !== undefined) {
+        searchRes.position = parsed.position;
+      }
       handlers.onSearchOutcome(searchRes);
       if (parsed.provider === 'google_news') {
         handlers.onSpeakAndNotice(
           `Sure Mava, let me find the latest ${searchRes.query} news.`
+        );
+      } else if (searchRes.popupBlocked && !searchRes.confirmed) {
+        handlers.onSpeakAndNotice(
+          `Browser blocked automatic popup for ${searchRes.label}. Use the Open button to view results.`,
+          true
         );
       } else {
         handlers.onSpeakAndNotice(`Searching for ${searchRes.query}.`);
@@ -152,15 +161,13 @@ export function routeCommand(
         parsed.customUrl,
         parsed.customLabel
       );
+      handlers.onClearClarification();
       handlers.onAppLaunchOutcome(result);
-
-      if (parsed.appId === 'youtube' && !parsed.searchQuery) {
-        handlers.onSetFollowupContext({
-          kind: 'youtube_watch',
-          prompt: 'Sure Mava, what would you like to watch?',
-          expiresAt: Date.now() + 60000,
-        });
-        handlers.onSpeakAndNotice('Sure Mava, what would you like to watch?');
+      if (result.popupBlocked && !result.confirmed) {
+        handlers.onSpeakAndNotice(
+          `Browser blocked opening ${result.label} automatically. Click Open to launch it.`,
+          true
+        );
       } else {
         handlers.onSpeakAndNotice(pickAppLaunchReply(result.label));
       }
@@ -334,6 +341,11 @@ export function routeCommand(
       if (parsed.specialTarget === 'accessibility_large_text') {
         handlers.onSetAccessibilityFlag?.('large_text');
         handlers.onSpeakAndNotice('Enabled larger readable text.');
+        return { handledLocally: true, deduplicated: false };
+      }
+      if (parsed.specialTarget === 'minimize_agentx') {
+        handlers.onMinimizeAgentX?.();
+        handlers.onSpeakAndNotice('Minimising AgentX. Floating companion remains active.');
         return { handledLocally: true, deduplicated: false };
       }
       if (parsed.specialTarget === 'accessibility_slow_speech') {

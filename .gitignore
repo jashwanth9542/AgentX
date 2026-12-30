@@ -45,6 +45,8 @@ supabase/.branches/
 *.backup
 *.bak
 *manifest.json
+!agentx-extension/manifest.json
+release/
 backups/
 *.env
 *.env.*

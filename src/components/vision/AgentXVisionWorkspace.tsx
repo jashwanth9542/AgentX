@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import { analyzeScamMessage, type ScamAnalysisResult } from '../../services/scamDetectionService';
 import { SCAM_GUARD_COPY } from '../../services/scamGuardTranslations';
+import { companionAssist } from '../../services/supabaseBackendService';
+import { isSupabaseConfigured } from '../../services/supabaseClient';
 import {
   extractTextFromImage,
   maskSensitiveTokens,
@@ -41,6 +43,7 @@ const TONE_COLORS = ['#c0adff', '#9fd7ff', '#ffcf7b', '#ff9999'] as const;
 
 export const AgentXVisionWorkspace: React.FC = () => {
   const {
+    authSession,
     media,
     studentProfile,
     setVisionOpen,
@@ -49,6 +52,9 @@ export const AgentXVisionWorkspace: React.FC = () => {
     voice,
     theme,
   } = useAgentX();
+
+  const [assistLoading, setAssistLoading] = useState(false);
+  const [assistOutput, setAssistOutput] = useState<string | null>(null);
 
   const [ocrLang, setOcrLang] = useState<PreferredLanguage>(
     studentProfile.preferredLanguage || 'en'
@@ -293,7 +299,37 @@ export const AgentXVisionWorkspace: React.FC = () => {
     setConfidence(null);
     setOcrError(null);
     setScamResult(null);
+    setAssistOutput(null);
     setCompanionMood('idle');
+  };
+
+  const runContextAssist = async (
+    requestedAction: 'explain' | 'summarize' | 'translate' | 'explain_error' | 'revision_notes',
+    contextType: 'study' | 'coding' | 'document' = 'document'
+  ) => {
+    if (!extractedText.trim()) return;
+    if (authSession?.mode !== 'authenticated' || !isSupabaseConfigured()) {
+      setAssistOutput('Sign in to use live cloud Context Assistance (Explain, Summarize, Translate).');
+      return;
+    }
+    setAssistLoading(true);
+    setCompanionMood('thinking');
+    const res = await companionAssist({
+      consent: true,
+      contextType,
+      requestedAction,
+      selectedText: extractedText.slice(0, 12000),
+      preferredLanguage: ocrLang,
+    });
+    setAssistLoading(false);
+    if (!res.ok) {
+      setCompanionMood('error');
+      setAssistOutput(res.error);
+      return;
+    }
+    const text = res.data.answer || res.data.summary || 'Analysis completed.';
+    setAssistOutput(text);
+    setCompanionMood('success');
   };
 
   const handleClose = () => {
@@ -734,6 +770,59 @@ export const AgentXVisionWorkspace: React.FC = () => {
               <span>{readSpeed.toFixed(2)}x</span>
             </div>
           </div>
+
+          {extractedText.trim() && (
+            <div className="mt-2 space-y-2 border-t border-white/10 pt-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                <span className="text-slate-400">Context Assist (with your consent):</span>
+                <button
+                  type="button"
+                  disabled={assistLoading}
+                  onClick={() => void runContextAssist('explain', 'study')}
+                  className="rounded bg-cyan-500/20 px-2 py-0.5 text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-50"
+                >
+                  Explain
+                </button>
+                <button
+                  type="button"
+                  disabled={assistLoading}
+                  onClick={() => void runContextAssist('summarize', 'document')}
+                  className="rounded bg-cyan-500/20 px-2 py-0.5 text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-50"
+                >
+                  Summarize
+                </button>
+                <button
+                  type="button"
+                  disabled={assistLoading}
+                  onClick={() => void runContextAssist('translate', 'document')}
+                  className="rounded bg-cyan-500/20 px-2 py-0.5 text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-50"
+                >
+                  Translate
+                </button>
+                <button
+                  type="button"
+                  disabled={assistLoading}
+                  onClick={() => void runContextAssist('explain_error', 'coding')}
+                  className="rounded bg-violet-500/20 px-2 py-0.5 text-violet-100 hover:bg-violet-500/30 disabled:opacity-50"
+                >
+                  Explain Error
+                </button>
+                <button
+                  type="button"
+                  disabled={assistLoading}
+                  onClick={() => void runContextAssist('revision_notes', 'study')}
+                  className="rounded bg-violet-500/20 px-2 py-0.5 text-violet-100 hover:bg-violet-500/30 disabled:opacity-50"
+                >
+                  Revision Notes
+                </button>
+              </div>
+              {assistOutput && (
+                <div className="max-h-32 overflow-y-auto rounded-lg border border-cyan-400/25 bg-black/40 p-2 text-[11px] whitespace-pre-wrap text-slate-200">
+                  {assistOutput}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

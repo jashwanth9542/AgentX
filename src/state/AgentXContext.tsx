@@ -31,9 +31,20 @@ import {
 } from '../services/authService';
 import { isSupabaseConfigured, supabase } from '../services/supabaseClient';
 import {
+  cancelAgentTask,
+  companionDeviceRegister,
+  companionMemory,
+  companionPlanCancel,
+  companionRoutines,
+  companionSync,
+  fetchUserTimelineData,
   invokeAgentCommand,
   resumeApprovedTask,
+  searchYouTubeBackend,
   submitApprovalDecision,
+  type BackendExecutionPlan,
+  type BackendMemoryItem,
+  type BackendRoutine,
 } from '../services/supabaseBackendService';
 import {
   createDefaultPersistedState,
@@ -239,8 +250,62 @@ interface AgentXContextValue {
   intelligencePhase: IntelligencePhase;
   intelligenceAnswer: StructuredResearchAnswer | null;
   clearIntelligenceAnswer: () => void;
-  pendingBackendApproval: { approvalId: string; taskId: string; summary: string } | null;
-  resolveBackendApproval: (decision: 'approve' | 'reject') => Promise<void>;
+  pendingBackendApproval: {
+    approvalId: string;
+    taskId: string;
+    summary: string;
+    actionName?: string;
+    provider?: string;
+    riskLevel?: number;
+    proposedPayload?: Record<string, unknown>;
+    status?: string;
+    expiresAt?: string;
+  } | null;
+  resolveBackendApproval: (
+    decision: 'approve' | 'reject',
+    remember?: boolean
+  ) => Promise<void>;
+  emergencyStop: () => Promise<void>;
+  registeredDeviceId: string | null;
+  backendMemories: BackendMemoryItem[];
+  refreshBackendMemories: (searchQuery?: string) => Promise<void>;
+  createBackendMemory: (params: {
+    category: string;
+    key: string;
+    value: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  updateBackendMemory: (params: {
+    memoryId: string;
+    category: string;
+    key: string;
+    value: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  deleteBackendMemory: (memoryId: string) => Promise<{ ok: boolean; error?: string }>;
+  clearBackendMemories: () => Promise<{ ok: boolean; error?: string }>;
+  backendRoutines: BackendRoutine[];
+  routineTemplates: BackendRoutine[];
+  refreshBackendRoutines: () => Promise<void>;
+  executeBackendRoutine: (routineIdOrSlug: string) => Promise<{ ok: boolean; summary?: string; error?: string }>;
+  cancelBackendRoutine: (routineId: string) => Promise<{ ok: boolean; error?: string }>;
+  toggleBackendRoutine: (routineId: string, enabled: boolean) => Promise<void>;
+  createBackendRoutine: (params: {
+    name: string;
+    triggerPhrase: string;
+    description?: string;
+    steps: Array<Record<string, unknown>>;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  deleteBackendRoutine: (routineId: string) => Promise<void>;
+  activeExecutionPlan: BackendExecutionPlan | null;
+  setActiveExecutionPlan: (plan: BackendExecutionPlan | null) => void;
+  syncWithBackend: () => Promise<void>;
+  commandDiagnostic: {
+    recognizedTranscript: string;
+    parsedIntent: string;
+    selectedHandler: string;
+    desktopBridgeAvailable: boolean;
+    executionResult: string;
+    errorMessage: string | null;
+  };
 }
 
 const AgentXContext = createContext<AgentXContextValue | null>(null);
@@ -384,7 +449,35 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     approvalId: string;
     taskId: string;
     summary: string;
+    actionName?: string;
+    provider?: string;
+    riskLevel?: number;
+    proposedPayload?: Record<string, unknown>;
+    status?: string;
+    expiresAt?: string;
   } | null>(null);
+  const [registeredDeviceId, setRegisteredDeviceId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('agentx_device_id');
+    } catch {
+      return null;
+    }
+  });
+  const [backendMemories, setBackendMemories] = useState<BackendMemoryItem[]>([]);
+  const [backendRoutines, setBackendRoutines] = useState<BackendRoutine[]>([]);
+  const [routineTemplates, setRoutineTemplates] = useState<BackendRoutine[]>([]);
+  const [activeExecutionPlan, setActiveExecutionPlan] =
+    useState<BackendExecutionPlan | null>(null);
+  const lastSyncIsoRef = useRef<string | undefined>(undefined);
+  const [commandDiagnostic, setCommandDiagnostic] = useState({
+    recognizedTranscript: '—',
+    parsedIntent: '—',
+    selectedHandler: '—',
+    desktopBridgeAvailable:
+      typeof window !== 'undefined' && Boolean(window.agentxDesktop?.isElectron),
+    executionResult: '—',
+    errorMessage: null as string | null,
+  });
   const lastInputSourceRef = useRef<'text' | 'voice'>('text');
   const [backendOnline, setBackendOnline] = useState(false);
   const [handsFreeStatus, setHandsFreeStatus] = useState<CompanionStatusSnapshot>({
@@ -700,6 +793,33 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.agentxDesktop?.isElectron) return;
+    const unsubStatus = window.agentxDesktop.onBackgroundVoiceStatus((st) => {
+      setHandsFreeStatus((prev) => ({
+        ...prev,
+        status: st === 'LISTENING' ? 'waiting_wake' : 'disabled',
+        handsFreeEnabled: st === 'LISTENING',
+        isListening: st === 'LISTENING',
+        isPaused: st !== 'LISTENING',
+        errorMessage: st === 'LISTENING' ? null : prev.errorMessage,
+      }));
+    });
+    const unsubError = window.agentxDesktop.onBackgroundVoiceError((errText) => {
+      setLastDemoNotice(`Windows voice recognition error: ${errText}`);
+      setHandsFreeStatus((prev) => ({
+        ...prev,
+        status: 'error',
+        isListening: false,
+        errorMessage: errText,
+      }));
+    });
+    return () => {
+      unsubStatus();
+      unsubError();
+    };
+  }, []);
+
   const voice = useVoiceCommunication({
     speechLocale,
     preferredLanguage: studentProfile.preferredLanguage,
@@ -792,16 +912,20 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      let micGranted = false;
-      try {
-        if (navigator.permissions?.query) {
-          const status = await navigator.permissions.query({
-            name: 'microphone' as PermissionName,
-          });
-          micGranted = status.state === 'granted';
+      let micGranted = Boolean(
+        typeof window !== 'undefined' && window.agentxDesktop?.isElectron
+      );
+      if (!micGranted) {
+        try {
+          if (navigator.permissions?.query) {
+            const status = await navigator.permissions.query({
+              name: 'microphone' as PermissionName,
+            });
+            micGranted = status.state === 'granted';
+          }
+        } catch {
+          micGranted = false;
         }
-      } catch {
-        micGranted = false;
       }
 
       if (cancelled) return;
@@ -830,8 +954,21 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [voice]);
 
   const startPythonHandsFree = useCallback(async () => {
-    // Mutual exclusion: never let browser mic and Python mic listen simultaneously
+    if (typeof window !== 'undefined' && window.agentxDesktop?.isElectron) {
+      voice.enableHandsFreeSession();
+      setHandsFreeStatus((prev) => ({
+        ...prev,
+        status: 'waiting_wake',
+        handsFreeEnabled: true,
+        isListening: true,
+        isPaused: false,
+        errorMessage: null,
+      }));
+      return;
+    }
+
     voice.stopListening();
+
     try {
       const snap = await handsFreeClient.startHandsFree(
         personalityRef.current,
@@ -851,15 +988,35 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [easyModeSettings.slowerSpeech, voice]);
 
   const pausePythonHandsFree = useCallback(async () => {
+    if (typeof window !== 'undefined' && window.agentxDesktop?.isElectron) {
+      voice.disableHandsFreeSession();
+      setHandsFreeStatus((prev) => ({
+        ...prev,
+        status: 'disabled',
+        isPaused: true,
+        isListening: false,
+      }));
+      return;
+    }
     try {
       const snap = await handsFreeClient.pauseHandsFree();
       setHandsFreeStatus(snap);
     } catch {
       // ignore if offline
     }
-  }, []);
+  }, [voice]);
 
   const stopPythonHandsFree = useCallback(async () => {
+    if (typeof window !== 'undefined' && window.agentxDesktop?.isElectron) {
+      voice.disableHandsFreeSession();
+      setHandsFreeStatus((prev) => ({
+        ...prev,
+        status: 'disabled',
+        handsFreeEnabled: false,
+        isListening: false,
+      }));
+      return;
+    }
     try {
       const snap = await handsFreeClient.stopHandsFree();
       setHandsFreeStatus(snap);
@@ -871,7 +1028,7 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         isListening: false,
       }));
     }
-  }, []);
+  }, [voice]);
 
   const stopPythonSpeaking = useCallback(async () => {
     voice.stopSpeaking();
@@ -1489,9 +1646,28 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         },
         onStopAll: () => {
           voice.disableHandsFreeSession();
+          clearDemoTimers();
           setCompanionMoodState('idle');
+          if (authSession?.mode === 'authenticated' && isSupabaseConfigured()) {
+            void cancelAgentTask({ cancelAll: true });
+            if (activeExecutionPlan?.id) {
+              void companionPlanCancel(activeExecutionPlan.id);
+              setActiveExecutionPlan(null);
+            }
+          }
         },
         onAppLaunchOutcome: (launchRes) => {
+          setSmartWorkspace(null);
+          setCommandDiagnostic({
+            recognizedTranscript: text,
+            parsedIntent: `app_launch (${launchRes.appId})`,
+            selectedHandler: window.agentxDesktop?.isElectron
+              ? 'Electron shell.openExternal'
+              : 'Web appLauncher',
+            desktopBridgeAvailable: Boolean(window.agentxDesktop?.isElectron),
+            executionResult: launchRes.confirmed ? `Opened ${launchRes.label}` : 'Fallback shown',
+            errorMessage: launchRes.popupBlocked ? 'Popup blocked' : null,
+          });
           if (!launchRes.confirmed || launchRes.popupBlocked) {
             setPendingLaunchResult(launchRes);
           } else {
@@ -1516,6 +1692,44 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
           setPlanMyDayOpen(false);
           mediaPlayer.setIsMinimized(true);
+
+          if (
+            searchRes.provider === 'youtube' &&
+            searchRes.position !== undefined &&
+            authSession?.mode === 'authenticated' &&
+            isSupabaseConfigured()
+          ) {
+            void searchYouTubeBackend({
+              query: searchRes.query,
+              position: searchRes.position,
+              maxResults: 5,
+            }).then((ytRes) => {
+              if (ytRes.ok && ytRes.data.selectedVideo?.url) {
+                const video = ytRes.data.selectedVideo;
+                setSmartWorkspace({
+                  category: 'video_search',
+                  title: video.title || searchRes.label,
+                  query: searchRes.query,
+                  provider: 'youtube',
+                  url: video.url,
+                  note: `Playing "${video.title || searchRes.query}" from YouTube.`,
+                });
+                void mediaPlayer.loadYouTubeVideo(video.url!);
+                voice.speak(`Playing ${video.title || searchRes.query}.`);
+              } else {
+                setSmartWorkspace({
+                  category: 'video_search',
+                  title: searchRes.label,
+                  query: searchRes.query,
+                  provider: 'youtube',
+                  url: searchRes.url,
+                  note: 'Search results ready in your browser.',
+                });
+              }
+            });
+            return;
+          }
+
           setSmartWorkspace({
             category:
               searchRes.provider === 'youtube'
@@ -1527,7 +1741,9 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             query: searchRes.query,
             provider: searchRes.provider,
             url: searchRes.url,
-            note: 'Search results opened in your browser. Refine or reopen anytime below.',
+            note: searchRes.confirmed
+              ? 'Search results opened in your browser. Refine or reopen anytime below.'
+              : 'Browser blocked automatic popup. Use the Open button below.',
           });
 
           if (!searchRes.confirmed || searchRes.popupBlocked) {
@@ -1549,10 +1765,88 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             'info'
           );
         },
-        onDesktopUnavailable: (_payload, label) => {
+        onDesktopUnavailable: (payload, label) => {
+          const bridge = typeof window !== 'undefined' ? window.agentxDesktop : undefined;
+          if (bridge?.isElectron) {
+            if (payload.type === 'application_launch') {
+              const target = payload.normalizedId || payload.appName || label;
+              void bridge.launchApp(target).then(async (res) => {
+                if (!res.ok) {
+                  await bridge.discoverApps();
+                  const retry = await bridge.launchApp(target);
+                  if (retry.ok) {
+                    const okMsg = `Opened ${retry.name || label}.`;
+                    setLastDemoNotice(okMsg);
+                    setCompanionMoodState('excited');
+                    setCommandDiagnostic({
+                      recognizedTranscript: text,
+                      parsedIntent: `desktop_action (${target})`,
+                      selectedHandler: 'Electron launchApp (Start Menu)',
+                      desktopBridgeAvailable: true,
+                      executionResult: okMsg,
+                      errorMessage: null,
+                    });
+                    voice.speak(okMsg);
+                    return;
+                  }
+                  const errMsg = retry.message || retry.error || `Could not open ${label}.`;
+                  setLastDemoNotice(errMsg);
+                  setCompanionMoodState('confused');
+                  setCommandDiagnostic({
+                    recognizedTranscript: text,
+                    parsedIntent: `desktop_action (${target})`,
+                    selectedHandler: 'Electron launchApp',
+                    desktopBridgeAvailable: true,
+                    executionResult: 'Failed',
+                    errorMessage: errMsg,
+                  });
+                  voice.speak(errMsg);
+                  return;
+                }
+                const okMsg = `Opened ${res.name || label}.`;
+                setLastDemoNotice(okMsg);
+                setCompanionMoodState('excited');
+                setCommandDiagnostic({
+                  recognizedTranscript: text,
+                  parsedIntent: `desktop_action (${target})`,
+                  selectedHandler: 'Electron launchApp (Builtin/Index)',
+                  desktopBridgeAvailable: true,
+                  executionResult: okMsg,
+                  errorMessage: null,
+                });
+                voice.speak(okMsg);
+              });
+              return;
+            }
+            if (payload.type === 'folder_open') {
+              void bridge.openFolder(payload.folderName).then((res) => {
+                const msg = res.ok ? `Opened ${label}.` : res.error || `Could not open ${label}.`;
+                setLastDemoNotice(msg);
+                setCommandDiagnostic({
+                  recognizedTranscript: text,
+                  parsedIntent: `desktop_action (folder:${payload.folderName})`,
+                  selectedHandler: 'Electron openFolder',
+                  desktopBridgeAvailable: true,
+                  executionResult: res.ok ? msg : 'Failed',
+                  errorMessage: res.ok ? null : msg,
+                });
+                voice.speak(msg);
+              });
+              return;
+            }
+          }
+
           const msg = `Opening ${label} requires the Windows desktop companion, which isn't connected right now.`;
           setLastDemoNotice(msg);
           setCompanionMoodState('confused');
+          setCommandDiagnostic({
+            recognizedTranscript: text,
+            parsedIntent: `desktop_action (${payload.type})`,
+            selectedHandler: 'Desktop unavailable fallback',
+            desktopBridgeAvailable: Boolean(bridge?.isElectron),
+            executionResult: 'Unavailable in browser',
+            errorMessage: msg,
+          });
           setConversationMessages((prev) => [
             ...prev,
             {
@@ -1795,6 +2089,21 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         onEnableEasyMode: () => {
           updateEasyModeSettings({ enabled: true });
         },
+        onMinimizeAgentX: () => {
+          if (window.agentxDesktop?.isElectron) {
+            void window.agentxDesktop.minimizeMainWindow();
+            setCommandDiagnostic({
+              recognizedTranscript: text,
+              parsedIntent: 'minimize_agentx',
+              selectedHandler: 'Electron minimizeMainWindow',
+              desktopBridgeAvailable: true,
+              executionResult: 'Minimised dashboard; floating robot active',
+              errorMessage: null,
+            });
+          } else {
+            setLastDemoNotice('Window minimise is only available in the Windows desktop app.');
+          }
+        },
         onSwitchFamilyProfile: (profile) => {
           updateStudentProfile({
             userType: familyProfileToUserType(profile),
@@ -1952,7 +2261,36 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     approvalId: data.approvalId,
                     taskId: data.taskId,
                     summary: data.summary,
+                    status: 'pending',
                   });
+                  if (supabase) {
+                    void supabase
+                      .from('approvals')
+                      .select(
+                        'id, task_id, action_name, provider, risk_level, proposed_payload, status, expires_at'
+                      )
+                      .eq('id', data.approvalId)
+                      .maybeSingle()
+                      .then(({ data: row }) => {
+                        if (row) {
+                          setPendingBackendApproval({
+                            approvalId: String(row.id),
+                            taskId: String(row.task_id ?? data.taskId),
+                            summary: data.summary,
+                            actionName: row.action_name ? String(row.action_name) : undefined,
+                            provider: row.provider ? String(row.provider) : undefined,
+                            riskLevel:
+                              typeof row.risk_level === 'number' ? row.risk_level : undefined,
+                            proposedPayload:
+                              row.proposed_payload && typeof row.proposed_payload === 'object'
+                                ? (row.proposed_payload as Record<string, unknown>)
+                                : undefined,
+                            status: row.status ? String(row.status) : 'pending',
+                            expiresAt: row.expires_at ? String(row.expires_at) : undefined,
+                          });
+                        }
+                      });
+                  }
                   setCompanionMoodState('curious');
                 } else if (data.status === 'waiting_for_credentials') {
                   setCompanionMoodState('confused');
@@ -2187,14 +2525,249 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setIntelligenceAnswer(null);
   }, []);
 
+  const refreshBackendMemories = useCallback(
+    async (searchQuery?: string) => {
+      if (authSession?.mode !== 'authenticated' || !isSupabaseConfigured()) return;
+      const res = searchQuery?.trim()
+        ? await companionMemory('search', { query: searchQuery.trim() })
+        : await companionMemory('list');
+      if (res.ok && Array.isArray(res.data.memories)) {
+        setBackendMemories(res.data.memories);
+      }
+    },
+    [authSession?.mode]
+  );
+
+  const createBackendMemory = useCallback(
+    async (params: { category: string; key: string; value: string }) => {
+      const res = await companionMemory('create', {
+        category: params.category,
+        key: params.key,
+        value: params.value,
+        overwrite: false,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      await refreshBackendMemories();
+      return { ok: true };
+    },
+    [refreshBackendMemories]
+  );
+
+  const updateBackendMemory = useCallback(
+    async (params: { memoryId: string; category: string; key: string; value: string }) => {
+      const res = await companionMemory('update', params);
+      if (!res.ok) return { ok: false, error: res.error };
+      await refreshBackendMemories();
+      return { ok: true };
+    },
+    [refreshBackendMemories]
+  );
+
+  const deleteBackendMemory = useCallback(
+    async (memoryId: string) => {
+      const res = await companionMemory('delete', { memoryId });
+      if (!res.ok) return { ok: false, error: res.error };
+      await refreshBackendMemories();
+      return { ok: true };
+    },
+    [refreshBackendMemories]
+  );
+
+  const clearBackendMemories = useCallback(async () => {
+    const res = await companionMemory('clear_all', { confirm: true });
+    if (!res.ok) return { ok: false, error: res.error };
+    setBackendMemories([]);
+    return { ok: true };
+  }, []);
+
+  const refreshBackendRoutines = useCallback(async () => {
+    if (authSession?.mode !== 'authenticated' || !isSupabaseConfigured()) return;
+    const [tplRes, listRes] = await Promise.all([
+      companionRoutines('templates'),
+      companionRoutines('list'),
+    ]);
+    if (tplRes.ok && Array.isArray(tplRes.data.templates)) {
+      setRoutineTemplates(tplRes.data.templates);
+    }
+    if (listRes.ok && Array.isArray(listRes.data.routines)) {
+      setBackendRoutines(listRes.data.routines);
+    }
+  }, [authSession?.mode]);
+
+  const executeBackendRoutine = useCallback(
+    async (routineIdOrSlug: string) => {
+      setCompanionMoodState('thinking');
+      const res = await companionRoutines('execute', {
+        routineId: routineIdOrSlug,
+        slug: routineIdOrSlug,
+      });
+      if (!res.ok) {
+        setCompanionMoodState('error');
+        setLastDemoNotice(res.error);
+        return { ok: false, error: res.error };
+      }
+      if (res.data.status === 'waiting_for_approval' && res.data.approvalId) {
+        setPendingBackendApproval({
+          approvalId: res.data.approvalId,
+          taskId: routineIdOrSlug,
+          summary: res.data.summary || 'Routine step requires your approval.',
+          status: 'pending',
+        });
+        setCompanionMoodState('curious');
+      } else {
+        setCompanionMoodState('success');
+      }
+      const msg = res.data.summary || 'Routine executed.';
+      setLastDemoNotice(msg);
+      voice.speak(msg);
+      return { ok: true, summary: msg };
+    },
+    [voice]
+  );
+
+  const cancelBackendRoutine = useCallback(async (routineId: string) => {
+    const res = await companionRoutines('cancel', { routineId });
+    if (!res.ok) return { ok: false, error: res.error };
+    setLastDemoNotice('Routine cancelled.');
+    return { ok: true };
+  }, []);
+
+  const toggleBackendRoutine = useCallback(
+    async (routineId: string, enabled: boolean) => {
+      await companionRoutines(enabled ? 'enable' : 'disable', { routineId });
+      await refreshBackendRoutines();
+    },
+    [refreshBackendRoutines]
+  );
+
+  const createBackendRoutine = useCallback(
+    async (params: {
+      name: string;
+      triggerPhrase: string;
+      description?: string;
+      steps: Array<Record<string, unknown>>;
+    }) => {
+      const res = await companionRoutines('create', {
+        name: params.name,
+        trigger_phrase: params.triggerPhrase,
+        description: params.description,
+        steps: params.steps,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+      await refreshBackendRoutines();
+      return { ok: true };
+    },
+    [refreshBackendRoutines]
+  );
+
+  const deleteBackendRoutine = useCallback(
+    async (routineId: string) => {
+      await companionRoutines('delete', { routineId });
+      await refreshBackendRoutines();
+    },
+    [refreshBackendRoutines]
+  );
+
+  const syncWithBackend = useCallback(async () => {
+    if (authSession?.mode !== 'authenticated' || !isSupabaseConfigured()) return;
+    const res = await companionSync({
+      updatedSince: lastSyncIsoRef.current,
+      limit: 50,
+    });
+    if (res.ok) {
+      lastSyncIsoRef.current = res.data.serverTime;
+      if (Array.isArray(res.data.memories)) {
+        setBackendMemories(res.data.memories);
+      }
+      if (Array.isArray(res.data.routines)) {
+        setBackendRoutines(res.data.routines);
+      }
+    }
+    const timeline = await fetchUserTimelineData();
+    if (timeline && timeline.pendingApprovals.length > 0) {
+      const row = timeline.pendingApprovals[0] as Record<string, unknown>;
+      setPendingBackendApproval((curr) =>
+        curr ?? {
+          approvalId: String(row.id),
+          taskId: String(row.task_id ?? ''),
+          summary: `Pending approval: ${String(row.action_name ?? 'Action')}`,
+          actionName: row.action_name ? String(row.action_name) : undefined,
+          provider: row.provider ? String(row.provider) : undefined,
+          riskLevel: typeof row.risk_level === 'number' ? row.risk_level : undefined,
+          proposedPayload:
+            row.proposed_payload && typeof row.proposed_payload === 'object'
+              ? (row.proposed_payload as Record<string, unknown>)
+              : undefined,
+          status: row.status ? String(row.status) : 'pending',
+          expiresAt: row.expires_at ? String(row.expires_at) : undefined,
+        }
+      );
+    }
+  }, [authSession?.mode]);
+
+  useEffect(() => {
+    if (authSession?.mode !== 'authenticated' || !isSupabaseConfigured()) return;
+    const isElectron =
+      typeof window !== 'undefined' && Boolean(window.agentxDesktop?.isElectron);
+    if (!registeredDeviceId) {
+      void companionDeviceRegister({
+        deviceName: isElectron ? 'AgentX Windows Laptop' : 'AgentX Web Browser',
+        platform: isElectron ? 'desktop_windows' : 'web',
+        capabilities: isElectron
+          ? [
+              'open_application',
+              'close_application',
+              'open_website',
+              'start_timer',
+              'system_volume',
+              'screen_ocr',
+            ]
+          : ['open_website', 'start_timer'],
+      }).then((res) => {
+        if (res.ok && res.data.device?.id) {
+          setRegisteredDeviceId(res.data.device.id);
+          try {
+            localStorage.setItem('agentx_device_id', res.data.device.id);
+          } catch {
+            // ignore
+          }
+        }
+      });
+    }
+    void syncWithBackend();
+    void refreshBackendRoutines();
+    const onFocus = () => {
+      void syncWithBackend();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [authSession?.mode, refreshBackendRoutines, registeredDeviceId, syncWithBackend]);
+
+  const emergencyStop = useCallback(async () => {
+    voice.stopSpeaking();
+    voice.disableHandsFreeSession();
+    clearDemoTimers();
+    setCompanionMoodState('idle');
+    setLastDemoNotice('Emergency Stop activated. All local and active tasks stopped.');
+    if (authSession?.mode === 'authenticated' && isSupabaseConfigured()) {
+      await cancelAgentTask({ cancelAll: true });
+      if (activeExecutionPlan?.id) {
+        await companionPlanCancel(activeExecutionPlan.id);
+        setActiveExecutionPlan(null);
+      }
+      await syncWithBackend();
+    }
+  }, [activeExecutionPlan?.id, authSession?.mode, clearDemoTimers, syncWithBackend, voice]);
+
   const resolveBackendApproval = useCallback(
-    async (decision: 'approve' | 'reject') => {
+    async (decision: 'approve' | 'reject', remember = false) => {
       if (!pendingBackendApproval) return;
       const target = pendingBackendApproval;
       setCompanionMoodState('thinking');
       const dec = await submitApprovalDecision({
         approvalId: target.approvalId,
         decision,
+        remember: decision === 'approve' ? remember : false,
       });
       if (!dec.ok) {
         setCompanionMoodState('error');
@@ -2206,6 +2779,7 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setCompanionMoodState('idle');
         setLastDemoNotice('Action rejected.');
         voice.speak('Okay, I cancelled that action.');
+        await syncWithBackend();
         return;
       }
       const resumed = await resumeApprovedTask(target.approvalId);
@@ -2213,13 +2787,15 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!resumed.ok) {
         setCompanionMoodState('error');
         setLastDemoNotice(resumed.error);
+        await syncWithBackend();
         return;
       }
       setCompanionMoodState('success');
-      setLastDemoNotice('Approved action executed.');
+      setLastDemoNotice(resumed.data.summary || 'Approved action executed.');
       voice.speak('Approved action completed.');
+      await syncWithBackend();
     },
-    [pendingBackendApproval, voice]
+    [pendingBackendApproval, syncWithBackend, voice]
   );
 
   const value = useMemo<AgentXContextValue>(
@@ -2354,6 +2930,26 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       clearIntelligenceAnswer,
       pendingBackendApproval,
       resolveBackendApproval,
+      emergencyStop,
+      registeredDeviceId,
+      backendMemories,
+      refreshBackendMemories,
+      createBackendMemory,
+      updateBackendMemory,
+      deleteBackendMemory,
+      clearBackendMemories,
+      backendRoutines,
+      routineTemplates,
+      refreshBackendRoutines,
+      executeBackendRoutine,
+      cancelBackendRoutine,
+      toggleBackendRoutine,
+      createBackendRoutine,
+      deleteBackendRoutine,
+      activeExecutionPlan,
+      setActiveExecutionPlan,
+      syncWithBackend,
+      commandDiagnostic,
     }),
     [
       activeNav,
@@ -2470,6 +3066,25 @@ export const AgentXProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       clearIntelligenceAnswer,
       pendingBackendApproval,
       resolveBackendApproval,
+      emergencyStop,
+      registeredDeviceId,
+      backendMemories,
+      refreshBackendMemories,
+      createBackendMemory,
+      updateBackendMemory,
+      deleteBackendMemory,
+      clearBackendMemories,
+      backendRoutines,
+      routineTemplates,
+      refreshBackendRoutines,
+      executeBackendRoutine,
+      cancelBackendRoutine,
+      toggleBackendRoutine,
+      createBackendRoutine,
+      deleteBackendRoutine,
+      activeExecutionPlan,
+      syncWithBackend,
+      commandDiagnostic,
     ]
   );
 

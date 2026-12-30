@@ -1,39 +1,19 @@
 import { errorResponse, jsonResponse } from '../_shared/http.ts';
 import { getSupabaseAdmin } from '../_shared/supabaseAdmin.ts';
 import { timingSafeEqualString } from '../_shared/security.ts';
-
-function computeNextReminderDate(currentIso: string, recurrence: string): Date | null {
-  const base = new Date(currentIso);
-  if (Number.isNaN(base.getTime())) return null;
-  if (recurrence === 'daily') {
-    return new Date(base.getTime() + 86_400_000);
-  }
-  if (recurrence === 'alternate_days') {
-    return new Date(base.getTime() + 2 * 86_400_000);
-  }
-  if (recurrence === 'weekdays') {
-    const next = new Date(base.getTime());
-    do {
-      next.setUTCDate(next.getUTCDate() + 1);
-    } while (next.getUTCDay() === 0 || next.getUTCDay() === 6);
-    return next;
-  }
-  if (recurrence === 'weekly') {
-    return new Date(base.getTime() + 7 * 86_400_000);
-  }
-  if (recurrence === 'monthly') {
-    const next = new Date(base.getTime());
-    next.setUTCMonth(next.getUTCMonth() + 1);
-    return next;
-  }
-  return null;
-}
+import { computeNextReminderDate } from '../_shared/scheduling.ts';
 
 /**
  * Scheduled Phase 11 reminder dispatcher (invoked by cron with AUTOMATION_CRON_SECRET).
- * Deduplicates notifications by reminder ID + timestamp bucket safely (works with
- * both partial and non-partial unique indexes on notifications.dedupe_key).
- * LOCAL SOURCE ONLY — do not deploy without explicit authorisation.
+ *
+ * Crash-safe atomic dispatch via `public.dispatch_due_reminder`:
+ * 1. Inserts deduplicated notification (`reminder:<id>:<ISO>`) AND advances
+ *    `reminders.remind_at` (or marks one-time `completed`) inside ONE PostgreSQL
+ *    transaction (`FOR UPDATE SKIP LOCKED`), so a crash/timeout can NEVER
+ *    silently lose a reminder after advancing it.
+ * 2. Concurrent invocations skip locked/advanced rows and suppress duplicates
+ *    via `ON CONFLICT (user_id, dedupe_key) DO NOTHING`.
+ * 3. Respects user timezone for weekday/monthly recurrences.
  */
 Deno.serve(async (req) => {
   const cronSecret = Deno.env.get('AUTOMATION_CRON_SECRET');
@@ -55,38 +35,48 @@ Deno.serve(async (req) => {
   if (error) return errorResponse(req, 'Failed to load due reminders.', 500, 'DB_ERROR');
 
   let dispatched = 0;
+  let skippedRace = 0;
+  const errors: Array<{ reminderId: string; code: string }> = [];
+
   for (const r of dueReminders ?? []) {
-    const dedupeKey = `reminder:${r.id}:${String(r.remind_at).slice(0, 16)}`;
-    // Safe dedupe check avoids partial-index ON CONFLICT 42P10 error on Postgres
-    const { data: existingNotif } = await admin
-      .from('notifications')
-      .select('id')
-      .eq('user_id', r.user_id)
-      .eq('dedupe_key', dedupeKey)
-      .maybeSingle();
+    const dueAtIso = String(r.remind_at);
+    const nextDate = computeNextReminderDate(
+      dueAtIso,
+      String(r.recurrence ?? 'none'),
+      r.timezone ? String(r.timezone) : 'Asia/Kolkata',
+    );
+    const normalizedSlot = new Date(dueAtIso).toISOString();
+    const dedupeKey = `reminder:${r.id}:${normalizedSlot}`;
 
-    if (!existingNotif) {
-      await admin.from('notifications').insert({
-        user_id: r.user_id,
-        category: 'upcoming_deadline',
-        title: `Reminder: ${String(r.title)}`,
-        body: `Scheduled for ${new Date(String(r.remind_at)).toLocaleString()}`,
-        action_url: '/app/notifications',
-        dedupe_key: dedupeKey,
+    const { data: rpcRows, error: rpcErr } = await admin.rpc('dispatch_due_reminder', {
+      p_reminder_id: r.id,
+      p_due_at: dueAtIso,
+      p_next_remind_at: nextDate ? nextDate.toISOString() : null,
+      p_dedupe_key: dedupeKey,
+      p_title: `Reminder: ${String(r.title)}`,
+      p_body: `Scheduled for ${normalizedSlot}`,
+      p_action_url: '/app/notifications',
+    });
+
+    if (rpcErr) {
+      errors.push({
+        reminderId: String(r.id),
+        code: String((rpcErr as { code?: string }).code ?? 'RPC_ERROR'),
       });
+      continue;
     }
 
-    const nextDate = computeNextReminderDate(String(r.remind_at), String(r.recurrence ?? 'none'));
-    if (nextDate) {
-      await admin
-        .from('reminders')
-        .update({ remind_at: nextDate.toISOString(), status: 'scheduled', snoozed_until: null })
-        .eq('id', r.id);
+    const row = Array.isArray(rpcRows) ? rpcRows[0] as { outcome?: string } | undefined : undefined;
+    const outcome = row?.outcome ?? 'skipped_race';
+
+    if (outcome === 'dispatched') {
+      dispatched++;
+    } else if (outcome === 'duplicate' || outcome === 'skipped_race') {
+      skippedRace++;
     } else {
-      await admin.from('reminders').update({ status: 'completed', snoozed_until: null }).eq('id', r.id);
+      errors.push({ reminderId: String(r.id), code: outcome });
     }
-    dispatched++;
   }
 
-  return jsonResponse(req, { checkedAt: nowIso, dispatched });
+  return jsonResponse(req, { checkedAt: nowIso, dispatched, skippedRace, errors });
 });

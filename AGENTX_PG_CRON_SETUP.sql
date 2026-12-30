@@ -8,8 +8,9 @@
 --
 -- Duplicate prevention:
 --   1. Idempotently unschedules existing AgentX jobs before re-creating.
---   2. automation-scheduler enqueues minute-bucket idempotency keys
---      (`sched:<automation_id>:<YYYY-MM-DDTHH:MM>`).
+--   2. automation-scheduler atomically advances `next_run_at` via CAS and
+--      enqueues due-slot idempotency keys (`sched:<automation_id>:<dueSlotIso>`),
+--      preventing overdue automations from flooding duplicate jobs every minute.
 --   3. automation-run claims jobs atomically with `claim_due_automation_jobs`
 --      (`FOR UPDATE SKIP LOCKED` + lease timeout).
 --   4. reminder-dispatch deduplicates notifications via `dedupe_key`

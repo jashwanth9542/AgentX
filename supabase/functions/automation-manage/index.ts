@@ -2,6 +2,7 @@ import { handleCorsPreflight } from '../_shared/cors.ts';
 import { errorResponse, jsonResponse, readJsonWithLimit } from '../_shared/http.ts';
 import { requireAuth } from '../_shared/auth.ts';
 import { getSupabaseAdmin } from '../_shared/supabaseAdmin.ts';
+import { computeNextAutomationRunAt, safeTimezone } from '../_shared/scheduling.ts';
 
 function isValidCron(expr: string): boolean {
   const parts = expr.trim().split(/\s+/);
@@ -61,7 +62,7 @@ Deno.serve(async (req) => {
           ? body.executionTime
           : '08:00',
         cron_expression: body.cronExpression ?? null,
-        timezone: body.timezone ?? 'Asia/Kolkata',
+        timezone: safeTimezone(body.timezone),
         providers: Array.isArray(body.providers) ? body.providers.slice(0, 12) : [],
         action_plan: Array.isArray(body.actionPlan) ? body.actionPlan.slice(0, 15) : [],
         approval_policy: body.approvalPolicy === 'remembered_low_risk' ? 'remembered_low_risk' : 'always_ask',
@@ -82,7 +83,7 @@ Deno.serve(async (req) => {
       if (body.action === 'create') {
         const { data, error } = await admin
           .from('automations')
-          .insert({ ...payload, user_id: user.id, status: 'paused' })
+          .insert({ ...payload, user_id: user.id, status: 'paused', pause_reason: 'manual' })
           .select('*')
           .single();
         if (error) return errorResponse(req, 'Could not create automation.', 500, 'DB_ERROR');
@@ -90,9 +91,33 @@ Deno.serve(async (req) => {
       }
 
       if (!body.automationId) return errorResponse(req, 'automationId required.', 400, 'INVALID_INPUT');
+      const { data: existing } = await admin
+        .from('automations')
+        .select('id, status, end_date')
+        .eq('id', body.automationId)
+        .eq('user_id', user.id)
+        .maybeSingle();
+      if (!existing) return errorResponse(req, 'Automation not found.', 404, 'NOT_FOUND');
+
+      const updatePatch: Record<string, unknown> = { ...payload };
+      if (existing.status === 'active') {
+        const nextRun = computeNextAutomationRunAt(
+          {
+            trigger_type: payload.trigger_type,
+            frequency: payload.frequency,
+            execution_time: payload.execution_time,
+            cron_expression: payload.cron_expression,
+            timezone: payload.timezone,
+            end_date: existing.end_date,
+          },
+          new Date(),
+        );
+        updatePatch.next_run_at = nextRun ? nextRun.toISOString() : null;
+      }
+
       const { data, error } = await admin
         .from('automations')
-        .update(payload)
+        .update(updatePatch)
         .eq('id', body.automationId)
         .eq('user_id', user.id)
         .select('*')
@@ -124,6 +149,7 @@ Deno.serve(async (req) => {
           action_plan: src.action_plan,
           approval_policy: src.approval_policy,
           status: 'paused',
+          pause_reason: 'manual',
         })
         .select('*')
         .single();
@@ -173,12 +199,38 @@ Deno.serve(async (req) => {
       return jsonResponse(req, { status: 'deleted' });
     }
 
+    if (body.action !== 'pause' && body.action !== 'resume') {
+      return errorResponse(req, 'Unsupported automation action.', 400, 'INVALID_ACTION');
+    }
+
     const nextStatus = body.action === 'resume' ? 'active' : 'paused';
-    await admin
+    if (nextStatus === 'active') {
+      const { data: auto } = await admin
+        .from('automations')
+        .select('id, trigger_type, frequency, execution_time, cron_expression, timezone, end_date')
+        .eq('id', body.automationId)
+        .eq('user_id', user.id)
+        .maybeSingle();
+      if (!auto) return errorResponse(req, 'Automation not found.', 404, 'NOT_FOUND');
+      const nextRun = computeNextAutomationRunAt(auto, new Date());
+      const { error: resumeErr } = await admin
+        .from('automations')
+        .update({ status: 'active', pause_reason: null, next_run_at: nextRun ? nextRun.toISOString() : null })
+        .eq('id', body.automationId)
+        .eq('user_id', user.id);
+      if (resumeErr) return errorResponse(req, 'Could not resume automation.', 500, 'DB_ERROR');
+      return jsonResponse(req, {
+        status: 'active',
+        nextRunAt: nextRun ? nextRun.toISOString() : null,
+      });
+    }
+
+    const { error: pauseErr } = await admin
       .from('automations')
-      .update({ status: nextStatus })
+      .update({ status: nextStatus, next_run_at: null, pause_reason: 'manual' })
       .eq('id', body.automationId)
       .eq('user_id', user.id);
+    if (pauseErr) return errorResponse(req, 'Could not pause automation.', 500, 'DB_ERROR');
 
     return jsonResponse(req, { status: nextStatus });
   } catch (err) {

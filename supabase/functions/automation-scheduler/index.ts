@@ -1,12 +1,24 @@
 import { errorResponse, jsonResponse } from '../_shared/http.ts';
 import { getSupabaseAdmin } from '../_shared/supabaseAdmin.ts';
 import { timingSafeEqualString } from '../_shared/security.ts';
+import {
+  buildScheduledJobIdempotencyKey,
+  computeNextAutomationRunAt,
+} from '../_shared/scheduling.ts';
 
 /**
  * Central Phase 7 scheduler endpoint (invoked by Supabase Cron / pg_cron + pg_net).
- * Enqueues idempotent automation_jobs for active due automations instead of creating
- * per-user cron jobs.
- * LOCAL SOURCE ONLY — do not deploy without explicit authorisation.
+ *
+ * Crash-safe atomic scheduling via `public.enqueue_due_automation_job`:
+ * 1. Inserts `automation_jobs` AND advances `automations.next_run_at` inside ONE
+ *    PostgreSQL transaction (`FOR UPDATE SKIP LOCKED`), so a crash or timeout
+ *    cannot advance `next_run_at` without inserting the job (zero silent loss).
+ * 2. One-time / ended automations set `next_run_at = null`, `status = 'paused'`,
+ *    `pause_reason = 'final_schedule_enqueued'`, and `is_final_occurrence = true`
+ *    so the worker executes the legitimate final job while manually paused
+ *    automations remain blocked.
+ * 3. Idempotency key is bound strictly to the exact due slot (`sched:<id>:<dueSlotIso>`),
+ *    preventing overdue automations from flooding duplicate jobs every minute.
  */
 Deno.serve(async (req) => {
   const cronSecret = Deno.env.get('AUTOMATION_CRON_SECRET');
@@ -17,14 +29,14 @@ Deno.serve(async (req) => {
 
   const admin = getSupabaseAdmin();
   const now = new Date();
-  const bucketKey = now.toISOString().slice(0, 16); // minute-level idempotency bucket
+  const nowIso = now.toISOString();
 
   const { data: dueAutos, error } = await admin
     .from('automations')
-    .select('id, user_id, next_run_at, cron_expression, timezone')
+    .select('id, user_id, next_run_at, trigger_type, frequency, execution_time, cron_expression, timezone, end_date, status, retry_policy')
     .eq('status', 'active')
     .not('next_run_at', 'is', null)
-    .lte('next_run_at', now.toISOString())
+    .lte('next_run_at', nowIso)
     .limit(50);
 
   if (error) {
@@ -32,22 +44,58 @@ Deno.serve(async (req) => {
   }
 
   const enqueued: string[] = [];
+  const pausedOneTime: string[] = [];
+  const skippedRace: string[] = [];
+  const errors: Array<{ automationId: string; code: string }> = [];
+
   for (const auto of dueAutos ?? []) {
-    const idempotencyKey = `sched:${auto.id}:${bucketKey}`;
-    const { error: insErr } = await admin.from('automation_jobs').insert({
-      automation_id: auto.id,
-      user_id: auto.user_id,
-      scheduled_for: now.toISOString(),
-      idempotency_key: idempotencyKey,
-      status: 'pending',
+    const dueSlotIso = String(auto.next_run_at);
+    const nextRun = computeNextAutomationRunAt(auto, now);
+    const nextRunIso = nextRun ? nextRun.toISOString() : null;
+    const idempotencyKey = buildScheduledJobIdempotencyKey(String(auto.id), dueSlotIso);
+    const maxAttempts =
+      auto.retry_policy &&
+        typeof auto.retry_policy === 'object' &&
+        Number.isInteger((auto.retry_policy as { maxAttempts?: number }).maxAttempts)
+        ? Math.min(Math.max(1, Number((auto.retry_policy as { maxAttempts?: number }).maxAttempts)), 5)
+        : 3;
+
+    const { data: rpcRows, error: rpcErr } = await admin.rpc('enqueue_due_automation_job', {
+      p_automation_id: auto.id,
+      p_due_slot: dueSlotIso,
+      p_next_run_at: nextRunIso,
+      p_idempotency_key: idempotencyKey,
+      p_max_attempts: maxAttempts,
     });
-    if (!insErr) enqueued.push(auto.id as string);
+
+    if (rpcErr) {
+      const pgCode = String((rpcErr as { code?: string }).code ?? 'RPC_ERROR');
+      errors.push({ automationId: String(auto.id), code: pgCode });
+      continue;
+    }
+
+    const row = Array.isArray(rpcRows) ? rpcRows[0] as { outcome?: string } | undefined : undefined;
+    const outcome = row?.outcome ?? 'skipped_race';
+
+    if (outcome === 'enqueued') {
+      enqueued.push(String(auto.id));
+    } else if (outcome === 'enqueued_final') {
+      enqueued.push(String(auto.id));
+      pausedOneTime.push(String(auto.id));
+    } else if (outcome === 'duplicate' || outcome === 'skipped_race') {
+      skippedRace.push(String(auto.id));
+    } else {
+      errors.push({ automationId: String(auto.id), code: outcome });
+    }
   }
 
   return jsonResponse(req, {
-    checkedAt: now.toISOString(),
+    checkedAt: nowIso,
     dueCount: dueAutos?.length ?? 0,
     enqueuedCount: enqueued.length,
     enqueuedAutomationIds: enqueued,
+    pausedOneTimeCount: pausedOneTime.length,
+    skippedDuplicateOrRaceCount: skippedRace.length,
+    errors,
   });
 });

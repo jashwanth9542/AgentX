@@ -580,18 +580,141 @@ export async function sheetsRead(accessToken: string, spreadsheetId: string, ran
   return res.json();
 }
 
+export function sanitizeSheetCell(value: unknown): string | number | boolean {
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  const s = String(value ?? '');
+  // Neutralize spreadsheet formula injection characters (=, +, -, @, tab, CR)
+  if (/^[=+\-@\t\r]/.test(s)) {
+    return `'${s}`;
+  }
+  return s;
+}
+
+export function validateDriveShareRequest(params: {
+  fileId: string;
+  recipientEmail: string;
+  role: string;
+  permissionType?: string;
+}): { fileId: string; recipientEmail: string; role: 'reader' | 'commenter' | 'writer' } {
+  const fileId = params.fileId.trim();
+  if (!fileId || !/^[A-Za-z0-9_-]{8,128}$/.test(fileId)) {
+    throw new Error('DRIVE_SHARE_INVALID_FILE_ID');
+  }
+  const permType = (params.permissionType ?? 'user').trim().toLowerCase();
+  if (permType !== 'user') {
+    throw new Error('DRIVE_SHARE_PUBLIC_OR_DOMAIN_FORBIDDEN');
+  }
+  const role = params.role.trim().toLowerCase();
+  if (role === 'owner' || (role !== 'reader' && role !== 'commenter' && role !== 'writer')) {
+    throw new Error('DRIVE_SHARE_INVALID_OR_FORBIDDEN_ROLE');
+  }
+  const recipientEmail = params.recipientEmail.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+    throw new Error('DRIVE_SHARE_INVALID_EMAIL');
+  }
+  return { fileId, recipientEmail, role };
+}
+
+/**
+ * Grants a restricted user-only Google Drive permission.
+ * NEVER enables public / anyone-with-link sharing or ownership transfer.
+ * Must ONLY be called after fresh formal human approval (riskLevel 4).
+ */
+export async function driveSharePermission(
+  accessToken: string,
+  params: { fileId: string; recipientEmail: string; role: string; sendNotificationEmail?: boolean },
+  fetchImpl?: typeof fetch,
+) {
+  const validated = validateDriveShareRequest(params);
+  const doFetch = fetchImpl ?? googleFetch;
+
+  // Verify file metadata & sharing capability before granting access.
+  const metaRes = await doFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(validated.fileId)}?fields=id,name,capabilities(canShare)`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  );
+  if (!metaRes.ok) throw new Error(`DRIVE_SHARE_META_FAILED:${metaRes.status}`);
+  const meta = (await metaRes.json()) as {
+    id: string;
+    name: string;
+    capabilities?: { canShare?: boolean };
+  };
+  if (meta.capabilities?.canShare === false) {
+    throw new Error('DRIVE_SHARE_NOT_PERMITTED');
+  }
+
+  const sendNotif = Boolean(params.sendNotificationEmail);
+  const res = await doFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(validated.fileId)}/permissions?sendNotificationEmail=${sendNotif}`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'user',
+        role: validated.role,
+        emailAddress: validated.recipientEmail,
+      }),
+    },
+  );
+  if (!res.ok) throw new Error(`DRIVE_SHARE_FAILED:${res.status}`);
+  const perm = (await res.json()) as { id?: string; role?: string; type?: string };
+  return {
+    fileId: validated.fileId,
+    fileName: meta.name,
+    permissionId: perm.id ?? null,
+    recipientEmail: validated.recipientEmail,
+    role: validated.role,
+    type: 'user',
+    status: 'shared_restricted_verified',
+  };
+}
+
+export async function driveRevokePermission(
+  accessToken: string,
+  fileId: string,
+  permissionId: string,
+) {
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(fileId) || !permissionId.trim()) {
+    throw new Error('DRIVE_REVOKE_INVALID_PARAMS');
+  }
+  const res = await googleFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions/${encodeURIComponent(permissionId.trim())}`,
+    { method: 'DELETE', headers: { Authorization: `Bearer ${accessToken}` } },
+  );
+  if (!res.ok) throw new Error(`DRIVE_REVOKE_FAILED:${res.status}`);
+  return { fileId, permissionId, status: 'permission_revoked_verified' };
+}
+
+export async function driveRenameFile(accessToken: string, fileId: string, newName: string) {
+  const cleanName = newName.trim().slice(0, 180);
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(fileId) || !cleanName) {
+    throw new Error('DRIVE_RENAME_INVALID_PARAMS');
+  }
+  const res = await googleFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`,
+    {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: cleanName }),
+    },
+  );
+  if (!res.ok) throw new Error(`DRIVE_RENAME_FAILED:${res.status}`);
+  return { ...(await res.json()), status: 'renamed_verified' };
+}
+
 export async function sheetsAppend(
   accessToken: string,
   spreadsheetId: string,
   range: string,
   values: unknown[][],
 ) {
+  const safeValues = values.map((row) => (Array.isArray(row) ? row.map(sanitizeSheetCell) : []));
   const res = await googleFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=RAW`,
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ values }),
+      body: JSON.stringify({ values: safeValues }),
     },
   );
   if (!res.ok) throw new Error(`SHEETS_APPEND_FAILED:${res.status}`);

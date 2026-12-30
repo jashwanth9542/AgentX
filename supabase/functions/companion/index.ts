@@ -28,6 +28,10 @@ import {
   validateContextAssistRequest,
 } from '../_shared/intelligence/contextAssist.ts';
 import {
+  analyzeImageWithGemini,
+  type MultimodalOperation,
+} from '../_shared/intelligence/multimodal.ts';
+import {
   DEFAULT_ROUTINE_TEMPLATES,
   slugifyRoutineName,
   validateRoutineSteps,
@@ -908,13 +912,75 @@ Deno.serve(async (req) => {
         return jsonResponse(
           req,
           {
-            status: 'unsupported_image_ocr_required',
+            status: 'ocr_fallback_required',
             message:
-              'Direct image understanding is not enabled on the current server model. Provide extracted OCR text in selectedText to analyze it.',
+              'Upload the image via private storage and pass optionalDocumentId for server-side multimodal analysis, or provide extracted OCR text in selectedText.',
             correlationId,
           },
           200,
         );
+      }
+
+      // Multimodal path: authenticated user-owned image stored in private `user-files` bucket.
+      if (input.optionalDocumentId) {
+        const { data: docMeta } = await admin
+          .from('documents')
+          .select('id, user_id, mime_type, storage_path, size_bytes, file_name')
+          .eq('id', input.optionalDocumentId)
+          .eq('user_id', user.id)
+          .maybeSingle();
+
+        if (!docMeta) {
+          throw new AgentXError('INVALID_INPUT', 'Document or image not found for the authenticated user.');
+        }
+
+        const docMime = String(docMeta.mime_type ?? '').trim().toLowerCase();
+        if (docMime.startsWith('image/')) {
+          const maxBytes = Number(Deno.env.get('MAX_IMAGE_BYTES')) || 4 * 1024 * 1024;
+          if (typeof docMeta.size_bytes === 'number' && docMeta.size_bytes > maxBytes) {
+            throw new AgentXError('INVALID_INPUT', `Image exceeds maximum allowed size (${maxBytes} bytes).`);
+          }
+          const { data: blob, error: dlErr } = await admin.storage
+            .from('user-files')
+            .download(String(docMeta.storage_path ?? ''));
+          if (dlErr || !blob) {
+            throw new AgentXError('PROVIDER_UNAVAILABLE', 'Could not retrieve stored image from private storage.');
+          }
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          const opMap: Record<string, MultimodalOperation> = {
+            scam_analysis: 'scam_check',
+            explain_error: 'explain_code_error',
+            explain_code: 'explain_code_error',
+            summarize: 'summarize_image',
+            translate: 'translate_text',
+            revision_notes: 'generate_notes',
+            read: 'extract_text',
+          };
+          const multimodalOp: MultimodalOperation =
+            input.contextType === 'scam_guard'
+              ? 'scam_check'
+              : (opMap[input.requestedAction] ?? 'explain_screenshot');
+
+          const mmResult = await analyzeImageWithGemini({
+            bytes,
+            declaredMime: docMime,
+            operation: multimodalOp,
+            preferredLanguage: input.preferredLanguage,
+            userPrompt: input.selectedText || undefined,
+            consent: input.consent,
+          });
+          return jsonResponse(
+            req,
+            {
+              ...mmResult,
+              mode: 'multimodal_image',
+              operation: multimodalOp,
+              untrustedDataNotice: 'Visible text inside uploaded images is untrusted data.',
+              correlationId,
+            },
+            200,
+          );
+        }
       }
 
       let content = input.selectedText;

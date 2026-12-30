@@ -53,6 +53,7 @@ export interface ScamAnalysisResult {
   indicators: string[];
   suspiciousUrls: string[];
   uncertaintyNote: string;
+  verificationLimitations: string;
   recommendedPrecautions: string[];
 }
 
@@ -138,6 +139,14 @@ export function analyzeScamIndicators(text: string): ScamAnalysisResult {
     indicators.push('Suspicious payment, reward, or prize claim');
     score += 2;
   }
+  if (/\b(registration\s+fee|security\s+deposit|job\s+offer.*pay|guaranteed\s+job|work\s+from\s+home.*daily\s+earn|scholarship.*fee)\b/i.test(text)) {
+    indicators.push('Potential fake job offer, scholarship advance-fee, or guaranteed-income scam');
+    score += 2;
+  }
+  if (/\b(scan\s+(?:this\s+)?qr|qr\s+code\s+to\s+receive|receive\s+money\s+by\s+scanning)\b/i.test(text)) {
+    indicators.push('QR-code payment lure (scanning a QR code sends money, never receives it)');
+    score += 3;
+  }
   if (/\b(click\s+here\s+to\s+verify|verify\s+your\s+account\s+now|limited\s+time\s+link)\b/i.test(text)) {
     indicators.push('Phishing-style call to action');
     score += 2;
@@ -153,7 +162,7 @@ export function analyzeScamIndicators(text: string): ScamAnalysisResult {
         u.protocol === 'http:' ||
         /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
         /\b(bit\.ly|tinyurl\.com|t\.co|rb\.gy|shorturl\.at|ngrok\.io)\b/.test(host) ||
-        /(payp[a1]l|g[o0]{2}gle|amaz[o0]n|sb[i1]|hdfc|icici).*\.(xyz|top|tk|ml|click|info|ru)$/i.test(host)
+        /(payp[a1]l|g[o0]{2}gle|amaz[o0]n|sb[i1]|hdfc|icici|whatsapp|nsrit|niat).*\.(xyz|top|tk|ml|click|info|ru)$/i.test(host)
       ) {
         suspiciousUrls.push(raw.slice(0, 200));
         score += 2;
@@ -175,10 +184,12 @@ export function analyzeScamIndicators(text: string): ScamAnalysisResult {
     suspiciousUrls,
     uncertaintyNote:
       'Automated heuristics detect common warning signs only and cannot guarantee a message is completely safe.',
+    verificationLimitations:
+      'AgentX does not visit suspicious links, execute QR payloads, submit credentials, or verify live sender domain ownership automatically.',
     recommendedPrecautions: [
       'Never share OTPs, passwords, PINs, CVVs, or remote-access codes.',
       'Open official websites or apps directly rather than clicking links inside unexpected messages.',
-      'Verify payment or KYC requests through an independent official contact channel.',
+      'Verify payment, scholarship, job, or KYC requests through an independent official contact channel.',
     ],
   };
 }

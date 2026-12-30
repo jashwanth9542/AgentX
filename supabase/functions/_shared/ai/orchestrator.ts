@@ -24,7 +24,10 @@ import {
   driveCreateFolder,
   driveGetMetadata,
   driveReadExcerpt,
+  driveRenameFile,
+  driveRevokePermission,
   driveSearch,
+  driveSharePermission,
   getValidGoogleAccessToken,
   gmailCreateDraft,
   gmailRead,
@@ -385,6 +388,25 @@ export async function executeTool(
         token,
         String(args.name ?? 'AgentX Folder'),
         args.parentId ? String(args.parentId) : undefined,
+      )) as Record<string, unknown>;
+    } else if (toolId === 'drive.share') {
+      googleResult = (await driveSharePermission(token, {
+        fileId: String(args.fileId ?? ''),
+        recipientEmail: String(args.recipientEmail ?? ''),
+        role: String(args.role ?? 'reader'),
+        sendNotificationEmail: Boolean(args.sendNotificationEmail),
+      })) as Record<string, unknown>;
+    } else if (toolId === 'drive.renameFile') {
+      googleResult = (await driveRenameFile(
+        token,
+        String(args.fileId ?? ''),
+        String(args.newName ?? ''),
+      )) as Record<string, unknown>;
+    } else if (toolId === 'drive.revokePermission') {
+      googleResult = (await driveRevokePermission(
+        token,
+        String(args.fileId ?? ''),
+        String(args.permissionId ?? ''),
       )) as Record<string, unknown>;
     } else if (toolId === 'docs.read') {
       googleResult = (await docsRead(token, String(args.documentId ?? ''))) as Record<string, unknown>;

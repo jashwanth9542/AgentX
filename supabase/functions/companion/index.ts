@@ -42,6 +42,7 @@ import {
 import { createExecutionPlan, executePlan, type ExecutionPlan } from '../_shared/intelligence/planningEngine.ts';
 import { createApprovalRecord } from '../_shared/permissions/engine.ts';
 import { getToolDefinition } from '../_shared/tools/registry.ts';
+import { createSupabaseCancellationDb, runCancellation } from '../_shared/cancellation.ts';
 
 /**
  * AgentX Unified Multi-Device Companion Edge Function (`POST /functions/v1/companion`).
@@ -1072,8 +1073,19 @@ Deno.serve(async (req) => {
       if (!planObj || !Array.isArray(planObj.steps)) {
         throw new AgentXError('INVALID_INPUT', 'Persisted plan data is corrupted.');
       }
-      if (row.status === 'cancelled') {
+      if (row.status === 'cancelled' || planObj.status === 'cancelled') {
         throw new AgentXError('TASK_CANCELLED', 'Cancelled plan cannot be resumed.');
+      }
+      if (row.task_id) {
+        const { data: linkedTask } = await admin
+          .from('tasks')
+          .select('status')
+          .eq('id', row.task_id)
+          .eq('user_id', user.id)
+          .maybeSingle();
+        if (linkedTask?.status === 'cancelled') {
+          throw new AgentXError('TASK_CANCELLED', 'Linked task was cancelled; plan cannot be resumed.');
+        }
       }
 
       // Pause cleanly at approval or device boundaries — never bypasses authorization.
@@ -1110,41 +1122,38 @@ Deno.serve(async (req) => {
     if (op === 'plan_cancel') {
       const planId = String(body.planId ?? '').trim();
       if (!planId) throw new AgentXError('INVALID_INPUT', 'planId is required.');
-      const { data: existing } = await admin
+      const { data: existing, error: lookupErr } = await admin
         .from('execution_plans')
         .select('id, task_id, status')
         .eq('id', planId)
         .eq('user_id', user.id)
         .maybeSingle();
+      if (lookupErr) throw new AgentXError('PROVIDER_UNAVAILABLE', 'Failed to load execution plan.');
       if (!existing) throw new AgentXError('INVALID_INPUT', 'Plan not found.', { httpStatus: 404 });
 
-      await admin
-        .from('execution_plans')
-        .update({ status: 'cancelled' })
-        .eq('id', planId)
-        .eq('user_id', user.id)
-        .not('status', 'in', '(completed,cancelled)');
-
-      if (existing.task_id) {
-        await admin
-          .from('tasks')
-          .update({ status: 'cancelled', completed_at: new Date().toISOString() })
-          .eq('id', existing.task_id)
-          .eq('user_id', user.id);
-        await admin
-          .from('approvals')
-          .update({ status: 'cancelled', decided_at: new Date().toISOString() })
-          .eq('task_id', existing.task_id)
-          .eq('user_id', user.id)
-          .eq('status', 'pending');
-        await admin
-          .from('device_actions')
-          .update({ status: 'cancelled' })
-          .eq('task_id', existing.task_id)
-          .eq('user_id', user.id)
-          .in('status', ['waiting_for_device', 'waiting_for_approval']);
+      const cancelDb = createSupabaseCancellationDb(admin);
+      const outcome = await runCancellation(cancelDb, {
+        userId: user.id,
+        planId,
+        taskId: typeof existing.task_id === 'string' ? existing.task_id : undefined,
+      });
+      if (!outcome.ok) {
+        throw new AgentXError(
+          'PARTIAL_SUCCESS',
+          'Plan cancellation partially failed. Check failedOperations before assuming all steps stopped.',
+          {
+            httpStatus: 500,
+            details: {
+              planId,
+              counts: outcome.counts,
+              inFlightOperations: outcome.inFlightOperations,
+              failedOperations: outcome.failedOperations,
+            },
+          },
+        );
       }
-      return jsonResponse(req, { status: 'cancelled', planId, correlationId }, 200);
+
+      return jsonResponse(req, { ...outcome, planId, correlationId }, 200);
     }
 
     throw new AgentXError('INVALID_INPUT', `Unsupported companion op "${op}".`);

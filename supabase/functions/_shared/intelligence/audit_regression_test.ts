@@ -135,7 +135,9 @@ Deno.test('Audit Security & Free Access: auth guards, user isolation, approval w
   // Plan persistence + resume + cascading cancel
   assert(companionSrc.includes("op === 'plan_resume'"), 'companion exposes plan_resume');
   assert(companionSrc.includes("Failed to persist routine execution plan"), 'routine execute persists plan or fails honestly');
-  assert(companionSrc.includes("eq('task_id', existing.task_id)"), 'plan_cancel cascades to approvals/device_actions');
+  assert(companionSrc.includes('runCancellation(cancelDb'), 'plan_cancel delegates to shared runCancellation');
+  const cancelHelperSrc = await Deno.readTextFile(new URL('../cancellation.ts', import.meta.url));
+  assert(cancelHelperSrc.includes(".eq('task_id', taskId)"), 'runCancellation cascades to approvals/device_actions/plans');
 
   // Scenario 15: Every memories query scoped by user_id (insert uses user_id: user.id; read/update/delete use .eq)
   const memBlocks = companionSrc.split(".from('memories')").slice(1);

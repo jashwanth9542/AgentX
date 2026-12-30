@@ -1,0 +1,51 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Build
+dist/
+dist-ssr/
+*.local
+*.tsbuildinfo
+
+# Environment & Secrets (NEVER COMMIT)
+.env
+.env.*
+!.env.example
+supabase/.env
+supabase/functions/.env
+*.pem
+*.key
+serviceAccount*.json
+
+# Testing & Logs
+coverage/
+playwright-report/
+test-results/
+*.log
+npm-debug.log*
+
+# Editor & OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# Firebase
+.firebase/
+.firebaserc
+firebase-debug.log
+
+# AgentX security exclusions
+supabase/.temp/
+supabase/.branches/
+*.dump
+*.backup
+*.bak
+*manifest.json
+backups/
+*.env
+*.env.*
+!.env.example
